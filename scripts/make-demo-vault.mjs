@@ -285,7 +285,7 @@ rows.sort((a, b) => a.at.localeCompare(b.at));
 writeFileSync(join(root, ".claude", "om-mcp-audit.jsonl"), rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
 
 // ---- sync script and log ----
-writeFileSync(join(root, ".scripts", "eod-push.sh"), "#!/bin/bash\necho demo sync\n", { mode: 0o755 });
+writeFileSync(join(root, ".scripts", "sync.sh"), "#!/bin/bash\necho demo sync\n", { mode: 0o755 });
 const log = [];
 for (let d = 6; d >= 0; d--) {
   const t = new Date(now - d * DAY);

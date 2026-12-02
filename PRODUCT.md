@@ -35,7 +35,7 @@ The vault already has the data and the `om` tools. The plugin adds the missing v
 
 - Used in the Paseo desktop app on macOS, on a wide window, a few times a day: after a big agent session, before a handoff, and when a memory seems wrong. Sometimes checked on the phone.
 - Vault size today: about 550 memories, about 100 inbox work records, 626 wikilinks, 540 `om` calls in the audit log. It grows by 10 to 40 notes a day.
-- Sync runs from a macOS launchd job that calls a script in the vault (for example `.scripts/eod-push.sh`): import native Claude Code memories, refresh the search index, commit, scan for secrets, and push to a private git remote. Today it runs once a day. The Mac is the only writer.
+- Sync runs from a macOS launchd job, so it works while Paseo is closed. Either the plugin installs its own script (pick a gh account, a repository, the branch, times, and steps), or the user points the plugin to a sync script they wrote. A run can import native Claude Code memories (when the vault has an importer script), refresh the search index, commit with a secret check, and push to a private git remote. The Mac is the only writer.
 
 ## Capabilities and Constraints
 
