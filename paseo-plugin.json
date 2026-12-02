@@ -2,8 +2,18 @@
   "id": "agent-memory",
   "name": "Agent memory",
   "description": "See, check, and back up the shared memory of your coding agents (obsidian-mind vault and om MCP)",
-  "media": [],
+  "media": [
+    "assets/graph.gif",
+    "assets/screenshots/report-card.png",
+    "assets/screenshots/graph.png",
+    "assets/screenshots/filter-inferred.png",
+    "assets/screenshots/agent-sheet.png",
+    "assets/screenshots/note.png",
+    "assets/screenshots/schedule.png",
+    "assets/screenshots/mobile.png"
+  ],
   "requirements": {
     "paseo": ">=0.18.2"
-  }
+  },
+  "icon": "assets/icon.png"
 }

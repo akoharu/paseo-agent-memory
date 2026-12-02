@@ -360,7 +360,7 @@ export function MainScreen({ theme, layout, navigation, params }: PluginScreenPr
               <SelectedCard
                 theme={theme}
                 title={selectedNode.title}
-                sub={selectedNode.kind === "project" ? `Project · ${selectedNode.degree} notes` : `${selectedNode.projects.join(", ") || "no project"} · ${selectedNode.confidence !== "unknown" ? selectedNode.confidence + " · " : ""}${selectedNode.degree} links`}
+                sub={selectedNode.kind === "project" ? `Project · ${selectedNode.degree} notes` : `${selectedNode.projects.join(", ") || "no project"} · ${selectedNode.confidence !== "unknown" ? selectedNode.confidence + " · " : ""}${selectedNode.degree} ${selectedNode.degree === 1 ? "link" : "links"}`}
                 color={colorOf(selectedNode.projects[0])}
                 onOpen={
                   selectedNode.kind === "project"

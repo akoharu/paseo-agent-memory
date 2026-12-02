@@ -5,6 +5,11 @@ import { ActivityIndicator, Linking, Pressable, Text, View } from "react-native"
 import { noteRpc } from "../shared/contracts";
 import { Button, Muted, relativeTime, StatusDot, type Theme } from "./kit";
 
+/** Drop the title heading and show [[wikilinks]] as plain text; the link list below the body is the way to follow them. */
+function readableBody(body: string): string {
+  return body.replace(/^\s*#\s+.+\n+/, "").replace(/\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]/g, (_m, target: string, label?: string) => `*${(label ?? target).trim()}*`);
+}
+
 const KIND_LABEL = { memory: "Memory", work: "Work record", brain: "Brain note", reference: "Reference", project: "Project" } as const;
 
 export function NoteSheet({
@@ -71,7 +76,7 @@ export function NoteSheet({
 
             {fm.verification ? <Muted theme={theme}>How it is known: {fm.verification}</Muted> : null}
 
-            <Markdown>{n.body.replace(/^\s*#\s+.+\n+/, "")}</Markdown>
+            <Markdown>{readableBody(n.body)}</Markdown>
 
             <LinkList theme={theme} title={`Links to (${n.linksOut.length})`} items={n.linksOut} onOpen={onOpenNote} />
             <LinkList theme={theme} title={`Linked from (${n.linksIn.length})`} items={n.linksIn} onOpen={onOpenNote} />

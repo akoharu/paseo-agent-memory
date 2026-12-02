@@ -166,7 +166,7 @@ export function GraphScreen({ theme, layout, navigation }: PluginScreenProps) {
                 {sel.title}
               </Text>
               <Muted theme={theme} lines={1}>
-                {sel.kind === "project" ? `Project · ${sel.degree} notes` : `${sel.projects.join(", ") || "no project"} · ${sel.degree} links`}
+                {sel.kind === "project" ? `Project · ${sel.degree} notes` : `${sel.projects.join(", ") || "no project"} · ${sel.degree} ${sel.degree === 1 ? "link" : "links"}`}
               </Muted>
             </View>
             {sel.kind === "project" ? (
