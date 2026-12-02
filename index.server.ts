@@ -1,5 +1,11 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
+  githubCreateRepoRpc,
+  githubReposRpc,
+  githubStatusRpc,
+  githubTestRpc,
+  syncApplyRpc,
+  syncJobToggleRpc,
   agentPreviewRpc,
   agentStartRpc,
   graphRpc,
@@ -23,9 +29,10 @@ import { activityByDay, activityByProject, readAudit, readRegistry, registryPath
 import { buildGraph, type Graph } from "./server/graph";
 import { callOm, OM_CALLER } from "./server/om";
 import { findVaults, isVault, resolveNode, resolveVault } from "./server/setup";
-import { findVaultJobs, parseRuns, runNow, saveSchedule, syncStatus, resolveLogPath, type SyncConfig } from "./server/sync";
+import { createRepo, findGh, ghAccounts, listRepos, PLUGIN_LABEL, pluginLogPath, pluginScriptPath, testRepo, vaultCapabilities, writePluginScript } from "./server/plugin-sync";
+import { findVaultJobs, jobLoaded, parseRuns, setJobEnabled, runNow, saveSchedule, syncStatus, resolveLogPath, type SyncConfig } from "./server/sync";
 import { buildIndex, flagsFor, frontmatterAsText, searchNotes, type VaultIndex } from "./server/vault";
-import { tildify } from "./server/util";
+import { cleanRemote, run, tildify } from "./server/util";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { agentPrompt } from "./server/agents";
@@ -65,6 +72,7 @@ export default function contribute(server: PluginServerContext) {
 
   async function syncConfig(vault: string): Promise<SyncConfig> {
     const s = (await current()).sync;
+    if (s.mode === "plugin") return { vault, label: PLUGIN_LABEL, scriptPath: pluginScriptPath(), logPath: pluginLogPath() };
     let label = s.launchdLabel;
     if (!label) label = (await findVaultJobs(vault))[0] ?? "";
     return { vault, label, scriptPath: s.scriptPath, logPath: s.logPath };
@@ -300,6 +308,70 @@ export default function contribute(server: PluginServerContext) {
     try {
       const vault = await vaultOrThrow();
       return { ok: true, message: await runNow(await syncConfig(vault)) };
+    } catch (e) {
+      return { ok: false, message: (e as Error).message };
+    }
+  });
+
+  // ---------- plugin-owned sync ----------
+
+  server.handle(githubStatusRpc, async () => {
+    const vault = await vaultOrThrow();
+    const gh = await findGh();
+    const branch = (await run("/usr/bin/git", ["-C", vault, "branch", "--show-current"])).stdout.trim();
+    const remotes = (await run("/usr/bin/git", ["-C", vault, "remote", "-v"])).stdout
+      .split("\n")
+      .filter((l) => l.endsWith("(push)"))
+      .map((l) => cleanRemote(l.split(/\s+/)[1] ?? ""))
+      .filter(Boolean);
+    const jobs = (await findVaultJobs(vault)).filter((l) => l !== PLUGIN_LABEL);
+    return {
+      ghFound: !!gh,
+      accounts: await ghAccounts(gh),
+      vaultBranch: branch,
+      vaultRemotes: remotes,
+      ...vaultCapabilities(vault),
+      pluginLabel: PLUGIN_LABEL,
+      pluginInstalled: existsSync(pluginScriptPath()),
+      otherJobs: await Promise.all(jobs.map(async (label) => ({ label, loaded: await jobLoaded(label) }))),
+    };
+  });
+
+  server.handle(githubReposRpc, async ({ account }) => ({ repos: await listRepos(await findGh(), account) }));
+
+  server.handle(githubCreateRepoRpc, async ({ account, name }) => ({ repo: await createRepo(await findGh(), account, name) }));
+
+  server.handle(githubTestRpc, async ({ account, repo, branch }) => {
+    try {
+      return { ok: true, message: await testRepo(await findGh(), account, repo, branch) };
+    } catch (e) {
+      return { ok: false, message: (e as Error).message };
+    }
+  });
+
+  server.handle(syncApplyRpc, async ({ account, repo, branch, steps, times, enabled, disableJobs }) => {
+    try {
+      const vault = await vaultOrThrow();
+      const gh = await findGh();
+      if (steps.push && (!gh || !account || !repo)) throw new Error("Pick a GitHub account and a repository first, or turn off Push.");
+      const node = await resolveNode((await current()).nodePath);
+      await writePluginScript({ vault, node: node.path, gh, account, repo, branch, ...steps });
+      const message = await saveSchedule({ vault, label: PLUGIN_LABEL, scriptPath: pluginScriptPath(), logPath: pluginLogPath() }, enabled, times);
+      const off: string[] = [];
+      for (const label of disableJobs) {
+        if (label === PLUGIN_LABEL) continue;
+        await setJobEnabled(label, false);
+        off.push(label);
+      }
+      return { ok: true, message: off.length ? `${message} Turned off ${off.join(", ")}.` : message };
+    } catch (e) {
+      return { ok: false, message: (e as Error).message };
+    }
+  });
+
+  server.handle(syncJobToggleRpc, async ({ label, enabled }) => {
+    try {
+      return { ok: true, message: await setJobEnabled(label, enabled) };
     } catch (e) {
       return { ok: false, message: (e as Error).message };
     }

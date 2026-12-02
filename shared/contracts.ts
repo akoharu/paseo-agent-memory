@@ -262,3 +262,63 @@ export const projectFoldersRpc = defineRpc({
   input: z.object({}),
   output: z.object({ ok: z.boolean(), message: z.string(), created: z.array(z.string()) }),
 });
+
+// ---------- Plugin-owned sync (GitHub backup) ----------
+
+export const githubStatusRpc = defineRpc({
+  name: "github.status",
+  input: z.object({}),
+  output: z.object({
+    ghFound: z.boolean(),
+    accounts: z.array(z.object({ login: z.string(), active: z.boolean() })),
+    vaultBranch: z.string(),
+    vaultRemotes: z.array(z.string()),
+    canImport: z.boolean(),
+    canIndex: z.boolean(),
+    pluginLabel: z.string(),
+    pluginInstalled: z.boolean(),
+    /** Other launchd jobs that also run a script in the vault (for example an older eod-push job). */
+    otherJobs: z.array(z.object({ label: z.string(), loaded: z.boolean() })),
+  }),
+});
+
+export const githubReposRpc = defineRpc({
+  name: "github.repos",
+  input: z.object({ account: z.string().min(1) }),
+  output: z.object({
+    repos: z.array(z.object({ nameWithOwner: z.string(), private: z.boolean(), updatedAt: z.string(), description: z.string() })),
+  }),
+});
+
+export const githubCreateRepoRpc = defineRpc({
+  name: "github.create-repo",
+  input: z.object({ account: z.string().min(1), name: z.string().regex(/^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)?$/) }),
+  output: z.object({ repo: z.string() }),
+});
+
+export const githubTestRpc = defineRpc({
+  name: "github.test",
+  input: z.object({ account: z.string().min(1), repo: z.string().min(3), branch: z.string() }),
+  output: z.object({ ok: z.boolean(), message: z.string() }),
+});
+
+export const syncApplyRpc = defineRpc({
+  name: "sync.apply",
+  input: z.object({
+    account: z.string(),
+    repo: z.string(),
+    branch: z.string(),
+    steps: z.object({ importClaude: z.boolean(), refreshIndex: z.boolean(), push: z.boolean() }),
+    times: z.array(SyncTime).max(24),
+    enabled: z.boolean(),
+    /** Turn off these other launchd jobs, so the vault does not sync twice. */
+    disableJobs: z.array(z.string()),
+  }),
+  output: z.object({ ok: z.boolean(), message: z.string() }),
+});
+
+export const syncJobToggleRpc = defineRpc({
+  name: "sync.job-toggle",
+  input: z.object({ label: z.string().min(3), enabled: z.boolean() }),
+  output: z.object({ ok: z.boolean(), message: z.string() }),
+});

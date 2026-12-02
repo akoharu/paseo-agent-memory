@@ -97,11 +97,13 @@ which starts `/om-correct` with the fact you type.
 <tr>
 <td valign="top">
 
-### Sync on your schedule
+### Backup to GitHub, on your schedule
 
-Pick run times or a preset. The plugin writes them into the macOS launchd job that runs your
-sync script, so sync also runs when Paseo is closed. Run it now from the same strip, and get a
-Paseo notification if a run fails.
+The plugin installs its own sync script and launchd job, so sync runs even when Paseo is closed.
+In settings you pick a GitHub account from `gh`, a repository it can push to (or create a new
+private one), the branch, the run times, and what each run does: import Claude Code memories,
+refresh the search index, commit, and push. No token is stored; the script asks `gh` for the
+account's token at run time. Already have your own script? Keep it, and only set its times here.
 
 </td>
 <td><img src="assets/screenshots/schedule.png" alt="Sync schedule editor" /></td>
@@ -154,8 +156,10 @@ flowchart LR
 | --- | --- | --- |
 | Vault path | The vault `om` is registered with | Where notes are read |
 | Node path | The Node `om` is registered with, else Node 24+ | Running `om` for health checks |
-| launchd label | A job that already runs a script in the vault | The sync schedule |
-| Sync script | `.scripts/eod-push.sh` | Creating a job when none exists |
+| Sync mode | Your own script, until you turn on plugin sync | Who runs the sync |
+| GitHub account, repository, branch | The active `gh` account, the repo the vault already pushes to, the current branch | Plugin sync push target |
+| Sync steps | Import, refresh index, commit, push | What each plugin sync run does |
+| launchd label | A job that already runs a script in the vault | Your own script mode |
 | Provider and model | Your last choice | Maintenance agents |
 
 ## What it reads and writes
@@ -163,10 +167,11 @@ flowchart LR
 | | Paths |
 | --- | --- |
 | **Reads** | `memories/`, `inbox/`, `projects/`, `work/`, `brain/`, `reference/`, `om-projects.json`, `.claude/om-mcp-audit.jsonl`, the sync log, `git status` |
-| **Writes, only after you press a button** | `om-projects.json`, empty `projects/<id>/notes/` folders, the launchd plist |
+| **Writes, only after you press a button** | `om-projects.json`, empty `projects/<id>/notes/` folders, the launchd plist, the plugin sync script and its settings file in the Paseo plugin data folder |
 | **Never** | Files under `memories/`. Memory changes go through `om`. |
 
-Nothing is sent to any service. Your own sync script decides what is pushed.
+Nothing is sent to any service except the git push you set up. Before every commit, the sync script
+blocks changes that look like API keys or tokens.
 
 ## Development
 

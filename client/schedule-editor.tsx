@@ -21,8 +21,8 @@ function parseClock(text: string): SyncTime | null {
   return hour < 24 && minute < 60 ? { hour, minute } : null;
 }
 
-const same = (a: SyncTime[], b: SyncTime[]) => a.length === b.length && a.every((t, i) => t.hour === b[i]!.hour && t.minute === b[i]!.minute);
-const sortTimes = (t: SyncTime[]) => [...new Map(t.map((x) => [x.hour * 60 + x.minute, x])).values()].sort((a, b) => a.hour * 60 + a.minute - (b.hour * 60 + b.minute));
+export const same = (a: SyncTime[], b: SyncTime[]) => a.length === b.length && a.every((t, i) => t.hour === b[i]!.hour && t.minute === b[i]!.minute);
+export const sortTimes = (t: SyncTime[]) => [...new Map(t.map((x) => [x.hour * 60 + x.minute, x])).values()].sort((a, b) => a.hour * 60 + a.minute - (b.hour * 60 + b.minute));
 
 /** Edit the launchd run times. Saving rewrites the job's plist and reloads it. */
 export function ScheduleEditor({
@@ -43,8 +43,6 @@ export function ScheduleEditor({
   const queryClient = useQueryClient();
   const [times, setTimes] = useState<SyncTime[]>(sortTimes(initialTimes));
   const [enabled, setEnabled] = useState(initialEnabled);
-  const [draft, setDraft] = useState("");
-  const draftTime = parseClock(draft);
 
   const mutation = useMutation({
     mutationFn: () => save({ enabled, times }),
@@ -73,11 +71,32 @@ export function ScheduleEditor({
         <Switch value={enabled} onValueChange={setEnabled} accessibilityLabel="Run sync on a schedule" disabled={!!disabledReason} />
       </View>
 
+      <TimesPicker theme={theme} times={times} onChange={setTimes} />
+
+      {disabledReason ? (
+        <Text style={{ color: c.statusWarning, fontSize: 13 }}>{disabledReason}</Text>
+      ) : (
+        <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
+          <Button theme={theme} variant="primary" label="Save schedule" icon="Check" disabled={!changed} busy={mutation.isPending} onPress={() => mutation.mutate()} />
+        </View>
+      )}
+    </View>
+  );
+}
+
+/** Presets, the chosen times as removable chips, and an input to add one. */
+export function TimesPicker({ theme, times, onChange }: { theme: Theme; times: SyncTime[]; onChange(times: SyncTime[]): void }) {
+  const c = theme.colors;
+  const [draft, setDraft] = useState("");
+  const draftTime = parseClock(draft);
+  const setTimes = (t: SyncTime[]) => onChange(sortTimes(t));
+  return (
+    <>
       <View style={{ gap: 8 }}>
         <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "600" }}>Quick choices</Text>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
           {PRESETS.map((p) => (
-            <Chip key={p.label} theme={theme} label={p.label} selected={same(sortTimes(p.times), times)} onPress={() => setTimes(sortTimes(p.times))} />
+            <Chip key={p.label} theme={theme} label={p.label} selected={same(sortTimes(p.times), times)} onPress={() => setTimes(p.times)} />
           ))}
         </View>
       </View>
@@ -108,7 +127,7 @@ export function ScheduleEditor({
             accessibilityLabel="New run time, for example 09:30"
             onSubmitEditing={() => {
               if (draftTime) {
-                setTimes(sortTimes([...times, draftTime]));
+                setTimes(([...times, draftTime]));
                 setDraft("");
               }
             }}
@@ -124,7 +143,7 @@ export function ScheduleEditor({
             disabled={!draftTime || times.length >= 24}
             onPress={() => {
               if (!draftTime) return;
-              setTimes(sortTimes([...times, draftTime]));
+              setTimes(([...times, draftTime]));
               setDraft("");
             }}
           />
@@ -132,13 +151,6 @@ export function ScheduleEditor({
         {draft && !draftTime ? <Muted theme={theme}>Use 24-hour time, for example 09:30 or 18:00.</Muted> : null}
       </View>
 
-      {disabledReason ? (
-        <Text style={{ color: c.statusWarning, fontSize: 13 }}>{disabledReason}</Text>
-      ) : (
-        <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
-          <Button theme={theme} variant="primary" label="Save schedule" icon="Check" disabled={!changed} busy={mutation.isPending} onPress={() => mutation.mutate()} />
-        </View>
-      )}
-    </View>
+    </>
   );
 }

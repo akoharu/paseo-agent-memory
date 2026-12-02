@@ -17,16 +17,37 @@ export const memorySettings = defineSettings({
     nodePath: z.string().default(""),
     sync: z
       .object({
-        /** launchd job label that runs the sync script. */
+        /**
+         * "plugin": the plugin writes and owns the sync script and its launchd job.
+         * "external": an existing job and script (for example the vault's own eod-push.sh).
+         */
+        mode: z.enum(["external", "plugin"]).default("external"),
+        /** External mode: launchd job label that runs the sync script. Empty: detect. */
         launchdLabel: z.string().default(""),
-        /** Sync script, relative to the vault or absolute. */
+        /** External mode: sync script, relative to the vault or absolute. */
         scriptPath: z.string().default(".scripts/eod-push.sh"),
-        /** Log file the job writes. Empty: ~/Library/Logs/<label>.log */
+        /** External mode: log file the job writes. Empty: read from the job. */
         logPath: z.string().default(""),
         /** JSON manifest written by the native-memory import step. Optional. */
         importManifestPath: z.string().default(""),
+        /** Plugin mode: where to push. The token comes from `gh auth token --user <account>` at run time. */
+        github: z
+          .object({ account: z.string().default(""), repo: z.string().default(""), branch: z.string().default("") })
+          .default({ account: "", repo: "", branch: "" }),
+        /** Plugin mode: which steps the script runs. Steps the vault cannot run are skipped. */
+        steps: z
+          .object({ importClaude: z.boolean().default(true), refreshIndex: z.boolean().default(true), push: z.boolean().default(true) })
+          .default({ importClaude: true, refreshIndex: true, push: true }),
       })
-      .default({ launchdLabel: "", scriptPath: ".scripts/eod-push.sh", logPath: "", importManifestPath: "" }),
+      .default({
+        mode: "external",
+        launchdLabel: "",
+        scriptPath: ".scripts/eod-push.sh",
+        logPath: "",
+        importManifestPath: "",
+        github: { account: "", repo: "", branch: "" },
+        steps: { importClaude: true, refreshIndex: true, push: true },
+      }),
     /** Last agent choice for maintenance agents: "provider" or "provider/model". */
     agentProvider: z.string().default("claude"),
     /** Last mode (permission) id picked for maintenance agents. Empty: the provider default. */

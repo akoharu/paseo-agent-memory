@@ -3,10 +3,9 @@ import { Icon, SettingsAction, SettingsCard, SettingsRow, SettingsSection, TextI
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
-import { omHealthRpc, registryRpc, registrySaveRpc, setupRpc, syncStatusRpc } from "../shared/contracts";
+import { omHealthRpc, registryRpc, registrySaveRpc, setupRpc } from "../shared/contracts";
 import { type MemorySettings, memorySettings } from "../shared/settings";
 import { Button, errorText, Muted, relativeTime, StatusDot, tabular } from "./kit";
-import { ScheduleEditor } from "./schedule-editor";
 
 // ---------- General ----------
 
@@ -156,41 +155,7 @@ function DraftSave({
 
 // ---------- Sync ----------
 
-export function SyncSettings({ theme }: PluginSurfaceProps) {
-  const getSync = useRpc(syncStatusRpc);
-  const sync = useQuery({ queryKey: ["sync"], queryFn: () => getSync({}) });
-  const c = theme.colors;
-  if (sync.isLoading) return <ActivityIndicator color={c.foregroundMuted} />;
-  if (sync.error || !sync.data) return <Text style={{ color: c.statusDanger }}>{errorText(sync.error)}</Text>;
-  const s = sync.data;
-  return (
-    <View style={{ gap: 24 }}>
-      <SettingsSection title="Schedule">
-        <View style={{ padding: 16, borderRadius: 12, backgroundColor: c.surface1, borderWidth: 1, borderColor: c.border }}>
-          <ScheduleEditor theme={theme} initialTimes={s.times} initialEnabled={s.loaded} disabledReason={s.problem} />
-        </View>
-      </SettingsSection>
-      <SettingsSection title="Job">
-        <SettingsCard>
-          <SettingsRow label="launchd label" hint={s.label || "Not set"} />
-          <SettingsRow label="Script" hint={s.scriptPath} error={s.scriptExists ? undefined : "Not found"} />
-          <SettingsRow label="Log" hint={s.logPath} />
-          <SettingsRow label="Git" hint={`${s.git.branch} → ${s.git.remote || "no remote"} · last commit ${relativeTime(s.git.lastCommitAt)}`} />
-        </SettingsCard>
-      </SettingsSection>
-      <SettingsSection title={`Recent runs (${s.runs.length})`}>
-        <SettingsCard>
-          {s.runs.length === 0 ? <SettingsRow label="No runs in the log yet" /> : null}
-          {s.runs.map((r) => (
-            <RunRow key={r.startedAt} theme={theme} run={r} />
-          ))}
-        </SettingsCard>
-      </SettingsSection>
-    </View>
-  );
-}
-
-function RunRow({ theme, run }: { theme: PluginSurfaceProps["theme"]; run: { startedAt: string; ok: boolean; summary: string; lines: string[] } }) {
+export function RunRow({ theme, run }: { theme: PluginSurfaceProps["theme"]; run: { startedAt: string; ok: boolean; summary: string; lines: string[] } }) {
   const [open, setOpen] = useState(false);
   const c = theme.colors;
   return (

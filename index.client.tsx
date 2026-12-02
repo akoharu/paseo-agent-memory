@@ -3,7 +3,8 @@ import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { host } from "./client/host";
 import { GraphScreen } from "./client/graph-screen";
 import { MainScreen } from "./client/main-screen";
-import { GeneralSettings, ProjectSettings, SyncSettings } from "./client/settings-screen";
+import { GeneralSettings, ProjectSettings } from "./client/settings-screen";
+import { SyncSettings } from "./client/sync-settings";
 
 function MemoryItem({ currentScreen, openScreen }: PluginSidebarItemProps) {
   return <SidebarRow icon="BrainCircuit" active={currentScreen?.screenId === "memory"} onPress={() => openScreen({ screenId: "memory" })} />;

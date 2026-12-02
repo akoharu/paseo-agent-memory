@@ -267,3 +267,25 @@ export async function runNow(cfg: SyncConfig): Promise<string> {
   closeSync(fd);
   return "Sync started.";
 }
+
+/** Turn a launchd job on or off and keep that choice across logins. */
+export async function setJobEnabled(label: string, enabled: boolean): Promise<string> {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(label)) throw new Error("Invalid launchd label.");
+  const target = `gui/${uid()}/${label}`;
+  if (!enabled) {
+    await run("/bin/launchctl", ["bootout", target]);
+    await run("/bin/launchctl", ["disable", target]);
+    return `Turned off ${label}.`;
+  }
+  await run("/bin/launchctl", ["enable", target]);
+  const path = plistPathFor(label);
+  if (!fileExists(path)) throw new Error(`No launchd file for ${label}.`);
+  const boot = await run("/bin/launchctl", ["bootstrap", `gui/${uid()}`, path]);
+  if (boot.code !== 0 && !/already|service already loaded/i.test(boot.stderr)) throw new Error((boot.stderr || boot.stdout).trim());
+  return `Turned on ${label}.`;
+}
+
+export async function jobLoaded(label: string): Promise<boolean> {
+  const s = await launchctlState(label);
+  return s.loaded && !s.disabled;
+}

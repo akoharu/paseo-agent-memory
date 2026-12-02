@@ -10,7 +10,7 @@ Agent memory shows the shared memory of your coding agents inside Paseo. It work
 
 ## What you can do
 
-- Change the sync schedule. The plugin writes the times into the macOS launchd job that runs your sync script, so sync also runs when Paseo is closed. Run sync now from the same screen.
+- Back up the vault to GitHub. The plugin installs its own sync script and macOS launchd job, so sync also runs when Paseo is closed. Pick a GitHub account from the gh CLI, a repository it can push to (or create a private one), the branch, the run times, and the steps of each run. No token is stored: the script asks gh for the token at run time. You can also keep your own sync script and only set its times.
 - Start a maintenance agent in the vault: file the inbox, check inferred facts, connect notes with no links, set missing projects, run a vault audit, or correct one memory with `/om-correct`. Agents change memories only through `om`.
 - Edit the project list (`om-projects.json`) that om uses to match a repo to a project, and create the `projects/<id>/` folders that om needs to file work records.
 - Get a Paseo notification when a sync run fails.
@@ -20,7 +20,7 @@ Agent memory shows the shared memory of your coding agents inside Paseo. It work
 - macOS for scheduling (launchd). Reading the vault works on any daemon OS.
 - An obsidian-mind vault with the `om` MCP server. The plugin finds the vault and the Node binary from your Claude Code `om` registration, or you set them in settings.
 - Node 24 or newer for `om`.
-- A sync script in the vault and a launchd job that runs it. The plugin finds a job that already points at the vault, or you name one in settings.
+- For GitHub backup: the GitHub CLI (gh) with at least one account logged in, and a vault that is a git repository.
 - Paseo 0.18.2 or newer.
 
 ## Data and limits
