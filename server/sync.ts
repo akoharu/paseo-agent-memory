@@ -1,0 +1,269 @@
+import { spawn } from "node:child_process";
+import { closeSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir, platform } from "node:os";
+import { dirname, join } from "node:path";
+import type { SyncRun, SyncTime } from "../shared/contracts";
+import { cleanRemote, expandHome, fileExists, resolveIn, run } from "./util";
+
+const AGENTS_DIR = join(homedir(), "Library", "LaunchAgents");
+const uid = (): number => (typeof process.getuid === "function" ? process.getuid() : 0);
+
+export interface SyncConfig {
+  vault: string;
+  label: string;
+  scriptPath: string;
+  logPath: string;
+}
+
+export function launchdSupported(): boolean {
+  return platform() === "darwin";
+}
+
+export function plistPathFor(label: string): string {
+  return join(AGENTS_DIR, label + ".plist");
+}
+
+type Plist = Record<string, unknown>;
+
+async function readPlist(path: string): Promise<Plist | null> {
+  if (!fileExists(path)) return null;
+  const r = await run("/usr/bin/plutil", ["-convert", "json", "-o", "-", path]);
+  if (r.code !== 0) return null;
+  try {
+    return JSON.parse(r.stdout) as Plist;
+  } catch {
+    return null;
+  }
+}
+
+async function writePlist(path: string, data: Plist): Promise<void> {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmpJson = path + ".json.tmp";
+  const tmpPlist = path + ".tmp";
+  writeFileSync(tmpJson, JSON.stringify(data), "utf8");
+  const r = await run("/usr/bin/plutil", ["-convert", "xml1", "-o", tmpPlist, tmpJson]);
+  try {
+    unlinkSync(tmpJson);
+  } catch {
+    /* ignore */
+  }
+  if (r.code !== 0) throw new Error("Could not write the launchd file: " + (r.stderr || r.stdout).trim());
+  renameSync(tmpPlist, path);
+}
+
+/**
+ * Find launchd jobs that run a script inside the vault. Used when no label is set,
+ * so the plugin can adopt an existing job instead of creating a second one.
+ */
+export async function findVaultJobs(vault: string): Promise<string[]> {
+  if (!launchdSupported()) return [];
+  let files: string[] = [];
+  try {
+    files = readdirSync(AGENTS_DIR).filter((f) => f.endsWith(".plist"));
+  } catch {
+    return [];
+  }
+  const found: string[] = [];
+  for (const f of files) {
+    let text = "";
+    try {
+      text = readFileSync(join(AGENTS_DIR, f), "utf8");
+    } catch {
+      continue;
+    }
+    if (text.includes(vault)) found.push(f.replace(/\.plist$/, ""));
+  }
+  return found;
+}
+
+function timesFromPlist(p: Plist | null): SyncTime[] {
+  const raw = p?.StartCalendarInterval;
+  const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  const out: SyncTime[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const o = item as Record<string, unknown>;
+    const hour = typeof o.Hour === "number" ? o.Hour : 0;
+    const minute = typeof o.Minute === "number" ? o.Minute : 0;
+    out.push({ hour, minute });
+  }
+  return out.sort((a, b) => a.hour * 60 + a.minute - (b.hour * 60 + b.minute));
+}
+
+async function launchctlState(label: string): Promise<{ loaded: boolean; running: boolean; lastExit: number | null; disabled: boolean }> {
+  const r = await run("/bin/launchctl", ["print", `gui/${uid()}/${label}`]);
+  const loaded = r.code === 0;
+  const state = /^\s*state = (\S+)/m.exec(r.stdout)?.[1] ?? "";
+  const exit = /last exit code = (-?\d+)/.exec(r.stdout)?.[1];
+  const d = await run("/bin/launchctl", ["print-disabled", `gui/${uid()}`]);
+  const disabled = new RegExp(`"${label.replace(/\./g, "\\.")}" => (true|disabled)`).test(d.stdout);
+  return { loaded, running: state === "running", lastExit: exit === undefined ? null : Number(exit), disabled };
+}
+
+export function scriptFor(cfg: SyncConfig): string {
+  return resolveIn(cfg.vault, cfg.scriptPath);
+}
+
+export function logFor(cfg: SyncConfig, plist?: Plist | null): string {
+  if (cfg.logPath) return expandHome(cfg.logPath);
+  const fromPlist = plist?.StandardOutPath;
+  if (typeof fromPlist === "string" && fromPlist) return fromPlist;
+  return join(homedir(), "Library", "Logs", (cfg.label || "agent-memory-sync") + ".log");
+}
+
+/** Log path as launchd writes it: settings first, then the job's own StandardOutPath. */
+export async function resolveLogPath(cfg: SyncConfig): Promise<string> {
+  return logFor(cfg, cfg.label ? await readPlist(plistPathFor(cfg.label)) : null);
+}
+
+/** Group log lines into runs. A run starts after a gap of more than 10 minutes. */
+export function parseRuns(logText: string, limit: number): SyncRun[] {
+  const lines = logText.split("\n").filter((l) => l.trim());
+  const runs: Array<{ start: Date; lines: string[] }> = [];
+  let last: Date | null = null;
+  for (const line of lines) {
+    const ts = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{4})\s/.exec(line)?.[1];
+    const at = ts ? new Date(ts.replace(/([+-]\d{2})(\d{2})$/, "$1:$2")) : null;
+    if (at && (!last || at.getTime() - last.getTime() > 10 * 60_000)) {
+      runs.push({ start: at, lines: [] });
+    }
+    if (at) last = at;
+    if (runs.length === 0) runs.push({ start: at ?? new Date(0), lines: [] });
+    runs[runs.length - 1]!.lines.push(ts ? line.slice(ts.length).trim() : line.trim());
+  }
+  return runs
+    .slice(-limit)
+    .reverse()
+    .map((r) => {
+      const failed = r.lines.find((l) => l.startsWith("FAILED"));
+      const pushed = r.lines.map((l) => /^pushed (\w+)/.exec(l)?.[1]).find(Boolean) ?? null;
+      const summary = failed
+        ? failed.replace(/^FAILED:\s*/, "Failed: ")
+        : pushed
+          ? r.lines.find((l) => l.startsWith("committed")) ?? "Pushed"
+          : r.lines.includes("nothing to push")
+            ? "No changes to push"
+            : r.lines[r.lines.length - 1] ?? "";
+      return { startedAt: r.start.toISOString(), ok: !failed, lines: r.lines.slice(0, 40), commit: pushed, summary };
+    });
+}
+
+function tailFile(path: string, maxBytes: number): string {
+  try {
+    const size = statSync(path).size;
+    const buf = readFileSync(path);
+    return buf.subarray(Math.max(0, size - maxBytes)).toString("utf8");
+  } catch {
+    return "";
+  }
+}
+
+export async function gitState(vault: string) {
+  const g = (args: string[]) => run("/usr/bin/git", ["-C", vault, ...args]);
+  const [branch, status, ahead, last, remote] = await Promise.all([
+    g(["rev-parse", "--abbrev-ref", "HEAD"]),
+    g(["status", "--porcelain"]),
+    g(["rev-list", "--count", "@{u}..HEAD"]),
+    g(["log", "-1", "--format=%h%x09%cI%x09%s"]),
+    g(["remote", "get-url", "origin"]),
+  ]);
+  const [hash = "", at = "", subject = ""] = last.stdout.trim().split("\t");
+  return {
+    branch: branch.stdout.trim(),
+    uncommitted: status.stdout.split("\n").filter((l) => l.trim()).length,
+    unpushed: ahead.code === 0 ? Number(ahead.stdout.trim()) || 0 : 0,
+    lastCommit: hash ? `${hash} ${subject}` : "",
+    lastCommitAt: at,
+    remote: remote.code === 0 ? cleanRemote(remote.stdout) : "",
+  };
+}
+
+export async function syncStatus(cfg: SyncConfig) {
+  const supported = launchdSupported();
+  const plistPath = cfg.label ? plistPathFor(cfg.label) : "";
+  const plist = cfg.label ? await readPlist(plistPath) : null;
+  const state = cfg.label && supported ? await launchctlState(cfg.label) : { loaded: false, running: false, lastExit: null, disabled: false };
+  const script = scriptFor(cfg);
+  const logPath = logFor(cfg, plist);
+  let problem: string | null = null;
+  if (!supported) problem = "Scheduling uses launchd, which needs macOS.";
+  else if (!cfg.label) problem = "No sync job is set. Pick a launchd label in settings.";
+  else if (!fileExists(script)) problem = "The sync script was not found.";
+  return {
+    supported,
+    label: cfg.label,
+    plistPath,
+    installed: plist !== null,
+    loaded: state.loaded && !state.disabled,
+    running: state.running,
+    lastExitCode: state.lastExit,
+    times: timesFromPlist(plist),
+    scriptPath: script,
+    scriptExists: fileExists(script),
+    logPath,
+    runs: parseRuns(tailFile(logPath, 64 * 1024), 12),
+    git: await gitState(cfg.vault),
+    problem,
+  };
+}
+
+export async function saveSchedule(cfg: SyncConfig, enabled: boolean, times: SyncTime[]): Promise<string> {
+  if (!launchdSupported()) throw new Error("Scheduling uses launchd, which needs macOS.");
+  if (!cfg.label) throw new Error("Set a launchd label in settings first.");
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(cfg.label)) throw new Error("The launchd label can use letters, numbers, dots, dashes, and underscores only.");
+  const script = scriptFor(cfg);
+  if (!fileExists(script)) throw new Error("The sync script was not found.");
+  const path = plistPathFor(cfg.label);
+  const current = (await readPlist(path)) ?? {};
+  const logPath = logFor(cfg, current);
+  const unique = [...new Map(times.map((t) => [t.hour * 60 + t.minute, t])).values()].sort(
+    (a, b) => a.hour * 60 + a.minute - (b.hour * 60 + b.minute),
+  );
+  const next: Plist = {
+    ...current,
+    Label: cfg.label,
+    ProgramArguments: current.ProgramArguments ?? ["/bin/bash", script],
+    StandardOutPath: current.StandardOutPath ?? logPath,
+    StandardErrorPath: current.StandardErrorPath ?? logPath,
+  };
+  if (unique.length > 0) {
+    const entries = unique.map((t) => ({ Hour: t.hour, Minute: t.minute }));
+    next.StartCalendarInterval = entries.length === 1 ? entries[0] : entries;
+  } else {
+    delete next.StartCalendarInterval;
+  }
+  await writePlist(path, next);
+
+  const target = `gui/${uid()}/${cfg.label}`;
+  // Reload so launchd reads the new times. bootout fails when the job is not loaded; that is fine.
+  await run("/bin/launchctl", ["bootout", target]);
+  if (!enabled) {
+    await run("/bin/launchctl", ["disable", target]);
+    return unique.length ? "Schedule saved. The job is turned off." : "The job is turned off.";
+  }
+  await run("/bin/launchctl", ["enable", target]);
+  const boot = await run("/bin/launchctl", ["bootstrap", `gui/${uid()}`, path]);
+  if (boot.code !== 0) throw new Error("launchd did not load the job: " + (boot.stderr || boot.stdout).trim());
+  return unique.length ? `Schedule saved: ${unique.map(fmt).join(", ")}.` : "Saved with no times. The job only runs when you press Run now.";
+}
+
+const fmt = (t: SyncTime) => `${String(t.hour).padStart(2, "0")}:${String(t.minute).padStart(2, "0")}`;
+
+export async function runNow(cfg: SyncConfig): Promise<string> {
+  const state = cfg.label && launchdSupported() ? await launchctlState(cfg.label) : null;
+  if (state?.running) return "A sync is already running.";
+  if (state?.loaded && !state.disabled) {
+    const r = await run("/bin/launchctl", ["kickstart", `gui/${uid()}/${cfg.label}`]);
+    if (r.code === 0) return "Sync started.";
+  }
+  // Not loaded: run the script directly, writing to the same log.
+  const script = scriptFor(cfg);
+  if (!fileExists(script)) throw new Error("The sync script was not found.");
+  const logPath = await resolveLogPath(cfg);
+  mkdirSync(dirname(logPath), { recursive: true });
+  const fd = openSync(logPath, "a");
+  const child = spawn("/bin/bash", [script], { cwd: cfg.vault, detached: true, stdio: ["ignore", fd, fd] });
+  child.unref();
+  closeSync(fd);
+  return "Sync started.";
+}

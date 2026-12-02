@@ -1,0 +1,48 @@
+{
+  "name": "agent-memory",
+  "private": true,
+  "version": "0.1.0",
+  "files": [
+    "paseo-plugin.json",
+    "OVERVIEW.md",
+    "OVERVIEW.*.md",
+    "index.client.tsx",
+    "index.server.ts",
+    "index.server.tsx",
+    "client/",
+    "server/",
+    "shared/"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@getpaseo/plugin": "0.18.2",
+    "@tanstack/react-query": "^5.90.11",
+    "@types/node": "^22.20.7",
+    "@types/react": "~19.2.0",
+    "react": "19.1.0",
+    "react-native": "0.81.5",
+    "typescript": "^5.9.3",
+    "zod": "^4.4.3"
+  },
+  "description": "Paseo plugin: see, check, and back up the shared memory of your coding agents (obsidian-mind vault and om MCP)",
+  "license": "MIT",
+  "author": "Asep Kohar",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/akoharu/paseo-agent-memory.git"
+  },
+  "homepage": "https://github.com/akoharu/paseo-agent-memory#readme",
+  "bugs": {
+    "url": "https://github.com/akoharu/paseo-agent-memory/issues"
+  },
+  "keywords": [
+    "paseo",
+    "paseo-plugin",
+    "obsidian-mind",
+    "agent-memory",
+    "mcp",
+    "graph"
+  ]
+}

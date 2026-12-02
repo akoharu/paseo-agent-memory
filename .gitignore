@@ -1,0 +1,9 @@
+node_modules/
+.dev/
+.impeccable/mocks/
+.impeccable/review/
+.impeccable/decision/
+.impeccable/build/
+*.log
+.DS_Store
+.impeccable/questions/

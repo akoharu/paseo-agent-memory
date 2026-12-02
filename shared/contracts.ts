@@ -1,0 +1,264 @@
+import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+
+// ---------- Notes and graph ----------
+
+export const NoteKind = z.enum(["memory", "work", "brain", "reference", "project"]);
+export type NoteKind = z.infer<typeof NoteKind>;
+
+export const Confidence = z.enum(["verified", "inferred", "unverified", "unknown"]);
+export type Confidence = z.infer<typeof Confidence>;
+
+/** A problem flag on a note. Each one maps to a health check. */
+export const NoteFlag = z.enum(["inferred", "superseded", "orphan", "no-project", "inbox"]);
+export type NoteFlag = z.infer<typeof NoteFlag>;
+
+export const GraphNode = z.object({
+  id: z.string(), // vault-relative path, or "project:<id>" for a project hub
+  title: z.string(),
+  kind: NoteKind,
+  projects: z.array(z.string()),
+  confidence: Confidence,
+  date: z.string(), // YYYY-MM-DD or ""
+  modifiedAt: z.number(), // file mtime in ms, 0 for project hubs
+  degree: z.number(),
+  flags: z.array(NoteFlag),
+  x: z.number(), // layout space, roughly -1000..1000
+  y: z.number(),
+});
+export type GraphNode = z.infer<typeof GraphNode>;
+
+export const EdgeKind = z.enum(["link", "supersedes", "project"]);
+export type EdgeKind = z.infer<typeof EdgeKind>;
+
+/** Edges are index pairs into `nodes` to keep the payload small. */
+export const GraphEdge = z.tuple([z.number(), z.number(), EdgeKind]);
+export type GraphEdge = z.infer<typeof GraphEdge>;
+
+export const ProjectSummary = z.object({
+  id: z.string(),
+  notes: z.number(),
+  memories: z.number(),
+  work: z.number(),
+  inferred: z.number(),
+  /** om calls per day for the last 14 days, oldest first. */
+  activity: z.array(z.number()),
+});
+export type ProjectSummary = z.infer<typeof ProjectSummary>;
+
+export const graphRpc = defineRpc({
+  name: "graph.get",
+  /** refresh: read the vault again now (skip the short cache). force: also redo the layout from scratch. */
+  input: z.object({ force: z.boolean().optional(), refresh: z.boolean().optional() }),
+  output: z.object({
+    vaultPath: z.string(),
+    builtAt: z.string(),
+    nodes: z.array(GraphNode),
+    edges: z.array(GraphEdge),
+    projects: z.array(ProjectSummary),
+  }),
+});
+
+export const noteRpc = defineRpc({
+  name: "note.get",
+  input: z.object({ id: z.string() }),
+  output: z.object({
+    id: z.string(),
+    title: z.string(),
+    kind: NoteKind,
+    frontmatter: z.record(z.string(), z.string()),
+    body: z.string(),
+    linksOut: z.array(z.object({ id: z.string(), title: z.string() })),
+    linksIn: z.array(z.object({ id: z.string(), title: z.string() })),
+    supersededBy: z.string().nullable(),
+    modifiedAt: z.string(),
+  }),
+});
+
+// ---------- Health ----------
+
+export const HealthCheck = z.object({
+  id: z.string(),
+  label: z.string(),
+  count: z.number(),
+  level: z.enum(["ok", "info", "warn", "error"]),
+  /** One plain sentence: what this means and what to do next. */
+  hint: z.string(),
+  /** Note flag that selects the notes behind this check, if any. */
+  flag: NoteFlag.nullable(),
+  /** Action the client can offer. */
+  action: z
+    .enum(["process-inbox", "review-inferred", "link-orphans", "fix-identity", "set-projects", "create-project-folders", "run-sync", "open-settings"])
+    .nullable(),
+  /** Extra detail lines, such as unknown project ids. */
+  details: z.array(z.string()),
+});
+export type HealthCheck = z.infer<typeof HealthCheck>;
+
+export const ActivityDay = z.object({
+  day: z.string(),
+  recall: z.number(),
+  search: z.number(),
+  remember: z.number(),
+  recordWork: z.number(),
+  refused: z.number(),
+});
+export type ActivityDay = z.infer<typeof ActivityDay>;
+
+export const overviewRpc = defineRpc({
+  name: "overview.get",
+  input: z.object({}),
+  output: z.object({
+    vaultPath: z.string(),
+    totals: z.object({
+      memories: z.number(),
+      work: z.number(),
+      links: z.number(),
+      projects: z.number(),
+      omCalls: z.number(),
+    }),
+    checks: z.array(HealthCheck),
+    /** Last 30 days of om calls, oldest first. */
+    activity: z.array(ActivityDay),
+    topCallers: z.array(z.object({ caller: z.string(), calls: z.number(), known: z.boolean() })),
+  }),
+});
+
+// ---------- Sync ----------
+
+export const SyncTime = z.object({ hour: z.number().int().min(0).max(23), minute: z.number().int().min(0).max(59) });
+export type SyncTime = z.infer<typeof SyncTime>;
+
+export const SyncRun = z.object({
+  startedAt: z.string(),
+  ok: z.boolean(),
+  lines: z.array(z.string()),
+  commit: z.string().nullable(),
+  summary: z.string(),
+});
+export type SyncRun = z.infer<typeof SyncRun>;
+
+export const syncStatusRpc = defineRpc({
+  name: "sync.status",
+  input: z.object({}),
+  output: z.object({
+    supported: z.boolean(), // launchd exists (macOS)
+    label: z.string(),
+    plistPath: z.string(),
+    installed: z.boolean(),
+    loaded: z.boolean(),
+    running: z.boolean(),
+    lastExitCode: z.number().nullable(),
+    times: z.array(SyncTime),
+    scriptPath: z.string(),
+    scriptExists: z.boolean(),
+    logPath: z.string(),
+    runs: z.array(SyncRun), // newest first
+    git: z.object({
+      branch: z.string(),
+      uncommitted: z.number(),
+      unpushed: z.number(),
+      lastCommit: z.string(),
+      lastCommitAt: z.string(),
+      remote: z.string(),
+    }),
+    problem: z.string().nullable(),
+  }),
+});
+
+export const syncScheduleRpc = defineRpc({
+  name: "sync.schedule",
+  input: z.object({ enabled: z.boolean(), times: z.array(SyncTime).max(24) }),
+  output: z.object({ ok: z.boolean(), message: z.string() }),
+});
+
+export const syncRunNowRpc = defineRpc({
+  name: "sync.run-now",
+  input: z.object({}),
+  output: z.object({ ok: z.boolean(), message: z.string() }),
+});
+
+// ---------- Project registry (om-projects.json) ----------
+
+export const registryRpc = defineRpc({
+  name: "registry.get",
+  input: z.object({}),
+  output: z.object({
+    path: z.string(),
+    remotes: z.array(z.object({ remote: z.string(), project: z.string() })),
+    /** Caller ids seen in the audit log that are not a registered project. */
+    unknownCallers: z.array(z.object({ caller: z.string(), calls: z.number(), lastSeen: z.string() })),
+  }),
+});
+
+export const registrySaveRpc = defineRpc({
+  name: "registry.save",
+  input: z.object({ remotes: z.array(z.object({ remote: z.string().min(3), project: z.string().regex(/^[a-z0-9][a-z0-9._-]*$/) })) }),
+  output: z.object({ ok: z.boolean(), message: z.string() }),
+});
+
+// ---------- Setup and om ----------
+
+export const setupRpc = defineRpc({
+  name: "setup.detect",
+  input: z.object({}),
+  output: z.object({
+    vaultPath: z.string(),
+    vaultOk: z.boolean(),
+    candidates: z.array(z.string()),
+    nodePath: z.string(),
+    nodeVersion: z.string(),
+    launchdCandidates: z.array(z.string()),
+    problem: z.string().nullable(),
+  }),
+});
+
+export const searchRpc = defineRpc({
+  name: "notes.search",
+  input: z.object({ query: z.string(), limit: z.number().int().min(1).max(200).optional() }),
+  output: z.object({
+    hits: z.array(z.object({ id: z.string(), title: z.string(), snippet: z.string(), score: z.number() })),
+  }),
+});
+
+export const omHealthRpc = defineRpc({
+  name: "om.health",
+  input: z.object({}),
+  output: z.object({ ok: z.boolean(), text: z.string() }),
+});
+
+export const omSearchRpc = defineRpc({
+  name: "om.search",
+  input: z.object({ query: z.string().min(1), limit: z.number().int().min(1).max(30).optional() }),
+  output: z.object({ ok: z.boolean(), text: z.string() }),
+});
+
+// ---------- Actions ----------
+
+export const AgentTask = z.enum(["process-inbox", "review-inferred", "link-orphans", "set-projects", "correct-note", "vault-audit"]);
+export type AgentTask = z.infer<typeof AgentTask>;
+
+const AgentTaskInput = z.object({ task: AgentTask, noteId: z.string().optional(), correction: z.string().max(2000).optional() });
+
+export const agentPreviewRpc = defineRpc({
+  name: "agent.preview",
+  input: AgentTaskInput,
+  output: z.object({ title: z.string(), prompt: z.string(), cwd: z.string() }),
+});
+
+export const agentStartRpc = defineRpc({
+  name: "agent.start",
+  input: AgentTaskInput.extend({
+    /** "provider/model". Empty: the saved setting, then the provider default model. */
+    provider: z.string().optional(),
+    modeId: z.string().optional(),
+    thinkingOptionId: z.string().optional(),
+  }),
+  output: z.object({ agentId: z.string(), workspaceId: z.string(), title: z.string(), provider: z.string() }),
+});
+
+export const projectFoldersRpc = defineRpc({
+  name: "projects.create-folders",
+  input: z.object({}),
+  output: z.object({ ok: z.boolean(), message: z.string(), created: z.array(z.string()) }),
+});

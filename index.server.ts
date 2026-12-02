@@ -1,0 +1,438 @@
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import {
+  agentPreviewRpc,
+  agentStartRpc,
+  graphRpc,
+  projectFoldersRpc,
+  noteRpc,
+  omHealthRpc,
+  omSearchRpc,
+  overviewRpc,
+  registryRpc,
+  searchRpc,
+  registrySaveRpc,
+  setupRpc,
+  syncRunNowRpc,
+  syncScheduleRpc,
+  syncStatusRpc,
+  type HealthCheck,
+  type ProjectSummary,
+} from "./shared/contracts";
+import { memorySettings, type MemorySettings } from "./shared/settings";
+import { activityByDay, activityByProject, readAudit, readRegistry, registryPath, writeRegistry } from "./server/audit";
+import { buildGraph, type Graph } from "./server/graph";
+import { callOm, OM_CALLER } from "./server/om";
+import { findVaults, isVault, resolveNode, resolveVault } from "./server/setup";
+import { findVaultJobs, parseRuns, runNow, saveSchedule, syncStatus, resolveLogPath, type SyncConfig } from "./server/sync";
+import { buildIndex, flagsFor, frontmatterAsText, searchNotes, type VaultIndex } from "./server/vault";
+import { tildify } from "./server/util";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { agentPrompt } from "./server/agents";
+
+const DEFAULTS: MemorySettings = memorySettings.schema.parse({});
+
+export default function contribute(server: PluginServerContext) {
+  const settings = server.registerSettings(memorySettings);
+
+  async function current(): Promise<MemorySettings> {
+    const s = await settings.read();
+    return s.status === "ready" ? (s.values as MemorySettings) : DEFAULTS;
+  }
+
+  async function vaultOrThrow(): Promise<string> {
+    const v = resolveVault((await current()).vaultPath);
+    if (!isVault(v)) throw new Error("No memory vault found. Set the vault path in Agent memory settings.");
+    return v;
+  }
+
+  // ---------- index and graph cache ----------
+  let cache: { vault: string; index: VaultIndex; graph: Graph; builtAt: string; checkedAt: number } | null = null;
+
+  function load(vault: string, force = false, refresh = false) {
+    const now = Date.now();
+    if (cache && cache.vault === vault && !force && !refresh && now - cache.checkedAt < 5_000) return cache;
+    const index = buildIndex(vault);
+    if (cache && cache.vault === vault && cache.index.signature === index.signature && !force) {
+      cache.checkedAt = now;
+      return cache;
+    }
+    const previous = cache && cache.vault === vault ? new Map(cache.graph.nodes.map((n) => [n.id, { x: n.x, y: n.y }])) : undefined;
+    const graph = buildGraph(index, force ? undefined : previous);
+    cache = { vault, index, graph, builtAt: new Date().toISOString(), checkedAt: now };
+    return cache;
+  }
+
+  async function syncConfig(vault: string): Promise<SyncConfig> {
+    const s = (await current()).sync;
+    let label = s.launchdLabel;
+    if (!label) label = (await findVaultJobs(vault))[0] ?? "";
+    return { vault, label, scriptPath: s.scriptPath, logPath: s.logPath };
+  }
+
+  /** record_work files into projects/<id>/notes only when that folder exists; otherwise inbox/. */
+  function missingProjectFolders(vault: string, projects: string[]): string[] {
+    return [...new Set(projects)].filter((p) => !existsSync(join(vault, "projects", p)));
+  }
+
+  function routingCheck(vault: string, projects: string[], inbox: number): HealthCheck {
+    const missing = missingProjectFolders(vault, projects);
+    return {
+      id: "routing",
+      label: "Work records without a home",
+      count: missing.length,
+      level: missing.length && inbox ? "warn" : missing.length ? "info" : "ok",
+      hint: missing.length
+        ? "Projects have no folder yet, so om files work records here. Add the folders first."
+        : "Every project has a folder for its work records.",
+      flag: null,
+      action: missing.length ? "create-project-folders" : null,
+      details: missing.map((p) => `projects/${p}/`),
+    };
+  }
+
+  /**
+   * Paseo needs "provider/model". The setting may name only the provider ("claude"),
+   * so take that provider's default model from the live provider snapshot.
+   */
+  async function resolveProvider(paseo: Parameters<Parameters<typeof server.handle>[1]>[1]["paseo"], setting: string): Promise<string> {
+    if (setting.includes("/")) return setting;
+    const snapshot = await paseo.providers.snapshot();
+    const entry = snapshot.entries.find((e) => e.provider === setting);
+    if (!entry) throw new Error(`Provider "${setting}" is not set up in Paseo. Change it in Agent memory settings.`);
+    const status = String(entry.status);
+    if (status === "unavailable" || status === "error") throw new Error(`Provider "${setting}" is not available (${status}).`);
+    const full = (entry.models ?? []).filter((m) => m.isSelectable !== false);
+    const compact = (snapshot.compactSnapshot?.entries ?? []).find((e) => e.provider === setting)?.models ?? [];
+    const models: Array<{ id: string; isDefault?: boolean; isSelectable?: boolean }> = full.length ? full : compact.filter((m) => m.isSelectable !== false);
+    const model = models.find((m) => m.isDefault) ?? models[0];
+    if (!model) throw new Error(`Provider "${setting}" has no model to use. Set "provider/model" in Agent memory settings.`);
+    return `${setting}/${model.id}`;
+  }
+
+  // ---------- RPCs ----------
+
+  server.handle(setupRpc, async () => {
+    const s = await current();
+    const vault = resolveVault(s.vaultPath);
+    const node = await resolveNode(s.nodePath);
+    const ok = isVault(vault);
+    return {
+      vaultPath: vault ? tildify(vault) : "",
+      vaultOk: ok,
+      candidates: findVaults().map(tildify),
+      nodePath: node.path ? tildify(node.path) : "",
+      nodeVersion: node.version,
+      launchdCandidates: ok ? await findVaultJobs(vault) : [],
+      problem: !ok ? "No memory vault found. Set the vault path." : !node.path ? "Node 24 or newer was not found. om needs it." : null,
+    };
+  });
+
+  server.handle(graphRpc, async ({ force, refresh }) => {
+    const vault = await vaultOrThrow();
+    const c = load(vault, force === true, refresh === true);
+    const audit = readAudit(vault);
+    const perProject = activityByProject(audit, 14);
+    const counts = new Map<string, ProjectSummary>();
+    for (const n of c.index.notes) {
+      for (const p of n.projects) {
+        const s = counts.get(p) ?? { id: p, notes: 0, memories: 0, work: 0, inferred: 0, activity: perProject.get(p) ?? new Array(14).fill(0) };
+        s.notes++;
+        if (n.kind === "memory") s.memories++;
+        if (n.kind === "work") s.work++;
+        if (n.kind === "memory" && n.confidence === "inferred") s.inferred++;
+        counts.set(p, s);
+      }
+    }
+    return {
+      vaultPath: tildify(vault),
+      builtAt: c.builtAt,
+      nodes: c.graph.nodes,
+      edges: c.graph.edges,
+      projects: [...counts.values()].sort((a, b) => b.notes - a.notes),
+    };
+  });
+
+  server.handle(noteRpc, async ({ id }) => {
+    const vault = await vaultOrThrow();
+    const c = load(vault);
+    const n = c.index.byId.get(id);
+    if (!n) throw new Error("This note no longer exists.");
+    const ref = (x: string) => ({ id: x, title: c.index.byId.get(x)?.title ?? x });
+    return {
+      id: n.id,
+      title: n.title,
+      kind: n.kind,
+      frontmatter: frontmatterAsText(n.frontmatter),
+      body: n.body,
+      linksOut: [...(c.index.linksOut.get(n.id) ?? [])].map(ref),
+      linksIn: [...(c.index.linksIn.get(n.id) ?? [])].map(ref),
+      supersededBy: c.index.supersededBy.get(n.id) ?? null,
+      modifiedAt: new Date(n.modifiedAt).toISOString(),
+    };
+  });
+
+  server.handle(overviewRpc, async () => {
+    const vault = await vaultOrThrow();
+    const c = load(vault);
+    const audit = readAudit(vault);
+    const registry = readRegistry(vault);
+    const known = new Set(Object.values(registry.remotes));
+    // Callers seen in the last 30 days, with the projects notes actually use counted as known too.
+    for (const n of c.index.notes) for (const p of n.projects) known.add(p);
+    const since = Date.now() - 30 * 86_400_000;
+    const recent = audit.filter((r) => r.at.getTime() >= since);
+    const callers = new Map<string, number>();
+    for (const r of recent) callers.set(r.caller, (callers.get(r.caller) ?? 0) + 1);
+    callers.delete(OM_CALLER);
+    known.add(basename(vault)); // maintenance agents run in the vault itself
+    const unknownCallers = [...callers.entries()].filter(([k]) => !known.has(k));
+
+    const count = (flag: string) => c.index.notes.filter((n) => flagsFor(c.index, n).includes(flag as never)).length;
+    const memories = c.index.notes.filter((n) => n.kind === "memory");
+    const inbox = count("inbox");
+    const inferred = count("inferred");
+    const orphan = count("orphan");
+    const noProject = count("no-project");
+    const refused = recent.filter((r) => r.action === "refused");
+    const refusedReasons = [...new Set(refused.map((r) => `${r.caller}: ${r.tool ?? "write"} refused (${r.reason ?? "no reason"})`))].slice(0, 5);
+
+    const checks: HealthCheck[] = [
+      {
+        id: "inbox",
+        label: "Inbox to file",
+        count: inbox,
+        level: inbox > 30 ? "warn" : inbox > 0 ? "info" : "ok",
+        hint: inbox ? "Work records wait here. File them into their projects." : "The inbox is empty.",
+        flag: "inbox",
+        action: inbox ? "process-inbox" : null,
+        details: [],
+      },
+      {
+        id: "inferred",
+        label: "Inferred facts",
+        count: inferred,
+        level: memories.length && inferred / memories.length > 0.4 ? "warn" : inferred ? "info" : "ok",
+        hint: inferred ? "Reasoned, not checked. Check the newest ones first." : "Every memory is checked.",
+        flag: "inferred",
+        action: inferred ? "review-inferred" : null,
+        details: [],
+      },
+      {
+        id: "orphan",
+        label: "No links",
+        count: orphan,
+        level: orphan > 50 ? "warn" : orphan ? "info" : "ok",
+        hint: orphan ? "These memories link to nothing. Connect them to topics." : "Every memory links to another note.",
+        flag: "orphan",
+        action: orphan ? "link-orphans" : null,
+        details: [],
+      },
+      {
+        id: "identity",
+        label: "Unmatched repos",
+        count: unknownCallers.length,
+        level: unknownCallers.length ? "warn" : "ok",
+        hint: unknownCallers.length
+          ? "Repos missing from the project list. Add them so memories get the right project."
+          : "Every agent is matched to a project.",
+        flag: null,
+        action: unknownCallers.length ? "fix-identity" : null,
+        details: unknownCallers.map(([k, n]) => `${k} (${n} ${n === 1 ? "call" : "calls"})`),
+      },
+      routingCheck(vault, Object.values(registry.remotes), inbox),
+      {
+        id: "no-project",
+        label: "Memories with no project",
+        count: noProject,
+        level: noProject ? "info" : "ok",
+        hint: noProject ? "These are scoped to a project but name none, so no agent sees them." : "Every project memory names its project.",
+        flag: "no-project",
+        action: noProject ? "set-projects" : null,
+        details: [],
+      },
+      {
+        id: "refused",
+        label: "Refused writes (30 days)",
+        count: refused.length,
+        level: refused.length ? "warn" : "ok",
+        hint: refused.length ? "om refused some writes. Usually an agent sent an empty body." : "No refused writes.",
+        flag: null,
+        action: null,
+        details: refusedReasons,
+      },
+    ];
+
+    return {
+      vaultPath: tildify(vault),
+      totals: {
+        memories: memories.length,
+        work: c.index.notes.filter((n) => n.kind === "work").length,
+        links: c.index.links.length,
+        projects: new Set(c.index.notes.flatMap((n) => n.projects)).size,
+        omCalls: audit.length,
+      },
+      checks,
+      activity: activityByDay(audit, 30),
+      topCallers: [...callers.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 8)
+        .map(([caller, calls]) => ({ caller, calls, known: known.has(caller) })),
+    };
+  });
+
+  server.handle(syncStatusRpc, async () => {
+    const vault = await vaultOrThrow();
+    const s = await syncStatus(await syncConfig(vault));
+    return { ...s, plistPath: tildify(s.plistPath), scriptPath: tildify(s.scriptPath), logPath: tildify(s.logPath) };
+  });
+
+  server.handle(syncScheduleRpc, async ({ enabled, times }) => {
+    try {
+      const vault = await vaultOrThrow();
+      return { ok: true, message: await saveSchedule(await syncConfig(vault), enabled, times) };
+    } catch (e) {
+      return { ok: false, message: (e as Error).message };
+    }
+  });
+
+  server.handle(syncRunNowRpc, async () => {
+    try {
+      const vault = await vaultOrThrow();
+      return { ok: true, message: await runNow(await syncConfig(vault)) };
+    } catch (e) {
+      return { ok: false, message: (e as Error).message };
+    }
+  });
+
+  server.handle(registryRpc, async () => {
+    const vault = await vaultOrThrow();
+    const { remotes } = readRegistry(vault);
+    const known = new Set(Object.values(remotes));
+    const c = load(vault);
+    for (const n of c.index.notes) for (const p of n.projects) known.add(p);
+    const seen = new Map<string, { calls: number; last: Date }>();
+    for (const r of readAudit(vault)) {
+      if (known.has(r.caller) || r.caller === OM_CALLER || r.caller === basename(vault)) continue;
+      const s = seen.get(r.caller) ?? { calls: 0, last: r.at };
+      s.calls++;
+      if (r.at > s.last) s.last = r.at;
+      seen.set(r.caller, s);
+    }
+    return {
+      path: tildify(registryPath(vault)),
+      remotes: Object.entries(remotes).map(([remote, project]) => ({ remote, project })),
+      unknownCallers: [...seen.entries()]
+        .sort((a, b) => b[1].last.getTime() - a[1].last.getTime())
+        .map(([caller, s]) => ({ caller, calls: s.calls, lastSeen: s.last.toISOString() })),
+    };
+  });
+
+  server.handle(registrySaveRpc, async ({ remotes }) => {
+    try {
+      const vault = await vaultOrThrow();
+      const map: Record<string, string> = {};
+      for (const r of remotes) map[r.remote.trim().replace(/\.git$/, "")] = r.project.trim();
+      writeRegistry(vault, map);
+      return { ok: true, message: `Saved ${remotes.length} projects. New agents pick this up on their next om call.` };
+    } catch (e) {
+      return { ok: false, message: (e as Error).message };
+    }
+  });
+
+  server.handle(projectFoldersRpc, async () => {
+    try {
+      const vault = await vaultOrThrow();
+      const missing = missingProjectFolders(vault, Object.values(readRegistry(vault).remotes));
+      for (const p of missing) {
+        mkdirSync(join(vault, "projects", p, "notes"), { recursive: true });
+      }
+      return {
+        ok: true,
+        created: missing.map((p) => `projects/${p}/notes/`),
+        message: missing.length ? `Created ${missing.length} project folders. New work records go there from now on.` : "Every project already has a folder.",
+      };
+    } catch (e) {
+      return { ok: false, created: [], message: (e as Error).message };
+    }
+  });
+
+  server.handle(agentPreviewRpc, async ({ task, noteId, correction }) => {
+    const vault = await vaultOrThrow();
+    const c = load(vault, true);
+    // A correction preview may have no text yet; show the shape of the prompt anyway.
+    const { title, prompt } = agentPrompt(task, c.index, [...new Set(Object.values(readRegistry(vault).remotes))], noteId, correction || "(your corrected fact)");
+    return { title, prompt, cwd: tildify(vault) };
+  });
+
+  server.handle(agentStartRpc, async ({ task, noteId, correction, provider, modeId, thinkingOptionId }, { paseo }) => {
+    const vault = await vaultOrThrow();
+    const c = load(vault, true);
+    const { title, prompt } = agentPrompt(task, c.index, [...new Set(Object.values(readRegistry(vault).remotes))], noteId, correction);
+    const resolved = await resolveProvider(paseo, provider || (await current()).agentProvider || "claude");
+    const workspace = await paseo.workspaces.open(vault);
+    const agent = await workspace.agents.create({
+      title,
+      config: {
+        provider: resolved,
+        ...(modeId ? { modeId } : {}),
+        ...(thinkingOptionId ? { thinkingOptionId } : {}),
+      },
+      prompt,
+    });
+    return { agentId: agent.id, workspaceId: workspace.id, title, provider: resolved };
+  });
+
+  server.handle(searchRpc, async ({ query, limit }) => {
+    const vault = await vaultOrThrow();
+    return { hits: searchNotes(load(vault).index, query, limit ?? 60) };
+  });
+
+  server.handle(omHealthRpc, async () => {
+    try {
+      const vault = await vaultOrThrow();
+      const node = await resolveNode((await current()).nodePath);
+      if (!node.path) return { ok: false, text: "Node 24 or newer was not found." };
+      return { ok: true, text: await callOm(vault, node.path, "health", {}) };
+    } catch (e) {
+      return { ok: false, text: (e as Error).message };
+    }
+  });
+
+  server.handle(omSearchRpc, async ({ query, limit }) => {
+    try {
+      const vault = await vaultOrThrow();
+      const node = await resolveNode((await current()).nodePath);
+      if (!node.path) return { ok: false, text: "Node 24 or newer was not found." };
+      return { ok: true, text: await callOm(vault, node.path, "search", { query, limit: limit ?? 8 }) };
+    } catch (e) {
+      return { ok: false, text: (e as Error).message };
+    }
+  });
+
+  // ---------- watch the sync log and notify on a failed run ----------
+  let lastNotified = "";
+  const timer = setInterval(async () => {
+    try {
+      const vault = resolveVault((await current()).vaultPath);
+      if (!isVault(vault)) return;
+      const cfg = await syncConfig(vault);
+      if (!cfg.label) return;
+      const text = readFileSync(await resolveLogPath(cfg), "utf8").slice(-16_384);
+      const latest = parseRuns(text, 1)[0];
+      if (!latest || latest.startedAt === lastNotified) return;
+      if (!lastNotified) {
+        lastNotified = latest.startedAt; // first look after start: remember, do not notify
+        return;
+      }
+      lastNotified = latest.startedAt;
+      if (!latest.ok) {
+        await server.notifications.send({ title: "Memory sync failed", body: latest.summary, key: "agent-memory-sync" });
+      }
+    } catch {
+      /* log missing or unreadable: nothing to report */
+    }
+  }, 60_000);
+
+  return () => clearInterval(timer);
+}
