@@ -44,7 +44,7 @@ if [ -n "$BRANCH" ] && [ "$CURRENT" != "$BRANCH" ]; then fail "vault is on branc
 warn=""
 wrote_notes=0
 
-# 1. Copy new and changed Claude Code native memories into the vault (obsidian-mind importer).
+# 1. Copy new and changed Claude Code native memories into the vault (only if the vault has .scripts/migrate-legacy-memory.ts).
 if [ "$DO_IMPORT" = 1 ] && [ -f .scripts/migrate-legacy-memory.ts ] && [ -x "$NODE" ]; then
 	if out="$("$NODE" --experimental-strip-types .scripts/migrate-legacy-memory.ts --claude-only --manifest "$IMPORT_MANIFEST" --write 2>&1)"; then
 		summary="$(/usr/bin/python3 - "$IMPORT_MANIFEST" <<'PY'

@@ -277,7 +277,7 @@ export const githubStatusRpc = defineRpc({
     canIndex: z.boolean(),
     pluginLabel: z.string(),
     pluginInstalled: z.boolean(),
-    /** Other launchd jobs that also run a script in the vault (for example an older eod-push job). */
+    /** Other launchd jobs that also run a script in the vault (for example a sync script you wrote before). */
     otherJobs: z.array(z.object({ label: z.string(), loaded: z.boolean() })),
   }),
 });

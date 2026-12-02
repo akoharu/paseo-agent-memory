@@ -71,34 +71,6 @@ export function GeneralSettings({ theme }: PluginSurfaceProps) {
         </SettingsCard>
       </SettingsSection>
 
-      <SettingsSection title="Sync job">
-        <SettingsCard>
-          <DraftSave
-            theme={theme}
-            label="launchd label"
-            initial={values.sync.launchdLabel}
-            placeholder={setup.data?.launchdCandidates[0] ? `Found: ${setup.data.launchdCandidates[0]}` : "for example com.example.vault-sync"}
-            hint="Leave empty to use the launchd job that already runs a script in the vault."
-            onSave={(v) => save({ ...values, sync: { ...values.sync, launchdLabel: v.trim() } })}
-          />
-          <DraftSave
-            theme={theme}
-            label="Sync script"
-            initial={values.sync.scriptPath}
-            placeholder=".scripts/eod-push.sh"
-            hint="Relative to the vault, or an absolute path. Used when the plugin creates a new job."
-            onSave={(v) => save({ ...values, sync: { ...values.sync, scriptPath: v.trim() || ".scripts/eod-push.sh" } })}
-          />
-          <DraftSave
-            theme={theme}
-            label="Log file (optional)"
-            initial={values.sync.logPath}
-            placeholder="Read from the launchd job"
-            onSave={(v) => save({ ...values, sync: { ...values.sync, logPath: v.trim() } })}
-          />
-        </SettingsCard>
-      </SettingsSection>
-
       <SettingsSection title="Maintenance agents">
         <SettingsCard>
           <DraftSave
@@ -116,7 +88,7 @@ export function GeneralSettings({ theme }: PluginSurfaceProps) {
 }
 
 /** A text row that keeps its draft until the user presses Save. */
-function DraftSave({
+export function DraftSave({
   theme,
   label,
   initial,

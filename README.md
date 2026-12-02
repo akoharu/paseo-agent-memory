@@ -103,7 +103,7 @@ The plugin installs its own sync script and launchd job, so sync runs even when 
 In settings you pick a GitHub account from `gh`, a repository it can push to (or create a new
 private one), the branch, the run times, and what each run does: import Claude Code memories,
 refresh the search index, commit, and push. No token is stored; the script asks `gh` for the
-account's token at run time. Already have your own script? Keep it, and only set its times here.
+account's token at run time. Already have a sync script you wrote? Point the plugin to it, and set its run times here.
 
 </td>
 <td><img src="assets/screenshots/schedule.png" alt="Sync schedule editor" /></td>

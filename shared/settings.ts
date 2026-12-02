@@ -19,13 +19,13 @@ export const memorySettings = defineSettings({
       .object({
         /**
          * "plugin": the plugin writes and owns the sync script and its launchd job.
-         * "external": an existing job and script (for example the vault's own eod-push.sh).
+         * "external": a launchd job and script the user already has, wherever the script lives.
          */
         mode: z.enum(["external", "plugin"]).default("external"),
         /** External mode: launchd job label that runs the sync script. Empty: detect. */
         launchdLabel: z.string().default(""),
-        /** External mode: sync script, relative to the vault or absolute. */
-        scriptPath: z.string().default(".scripts/eod-push.sh"),
+        /** External mode: the user's sync script, absolute or relative to the vault. Empty: the script the job runs. */
+        scriptPath: z.string().default(""),
         /** External mode: log file the job writes. Empty: read from the job. */
         logPath: z.string().default(""),
         /** JSON manifest written by the native-memory import step. Optional. */
@@ -42,7 +42,7 @@ export const memorySettings = defineSettings({
       .default({
         mode: "external",
         launchdLabel: "",
-        scriptPath: ".scripts/eod-push.sh",
+        scriptPath: "",
         logPath: "",
         importManifestPath: "",
         github: { account: "", repo: "", branch: "" },

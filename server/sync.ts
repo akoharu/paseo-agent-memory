@@ -101,7 +101,21 @@ async function launchctlState(label: string): Promise<{ loaded: boolean; running
 }
 
 export function scriptFor(cfg: SyncConfig): string {
-  return resolveIn(cfg.vault, cfg.scriptPath);
+  return cfg.scriptPath ? resolveIn(cfg.vault, cfg.scriptPath) : "";
+}
+
+/** The script an existing launchd job runs: the last ProgramArguments entry that is a file. */
+export async function jobScript(label: string): Promise<string> {
+  if (!label) return "";
+  const p = await readPlist(plistPathFor(label));
+  const args = Array.isArray(p?.ProgramArguments) ? (p!.ProgramArguments as unknown[]).map(String) : [];
+  for (let i = args.length - 1; i >= 0; i--) if (args[i]!.startsWith("/") && fileExists(args[i]!)) return args[i]!;
+  return "";
+}
+
+/** How launchd should start a script: shell scripts through bash, anything else directly (it must be executable). */
+function programFor(script: string): string[] {
+  return /\.(sh|bash)$/.test(script) ? ["/bin/bash", script] : [script];
 }
 
 export function logFor(cfg: SyncConfig, plist?: Plist | null): string {
@@ -188,6 +202,7 @@ export async function syncStatus(cfg: SyncConfig) {
   let problem: string | null = null;
   if (!supported) problem = "Scheduling uses launchd, which needs macOS.";
   else if (!cfg.label) problem = "No sync job is set. Pick a launchd label in settings.";
+  else if (!script) problem = "No sync script is set. Point the plugin to your script in Settings > Sync.";
   else if (!fileExists(script)) problem = "The sync script was not found.";
   return {
     supported,
@@ -212,7 +227,8 @@ export async function saveSchedule(cfg: SyncConfig, enabled: boolean, times: Syn
   if (!cfg.label) throw new Error("Set a launchd label in settings first.");
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(cfg.label)) throw new Error("The launchd label can use letters, numbers, dots, dashes, and underscores only.");
   const script = scriptFor(cfg);
-  if (!fileExists(script)) throw new Error("The sync script was not found.");
+  if (!script) throw new Error("Choose your sync script first.");
+  if (!fileExists(script)) throw new Error(`The sync script was not found: ${script}`);
   const path = plistPathFor(cfg.label);
   const current = (await readPlist(path)) ?? {};
   const logPath = logFor(cfg, current);
@@ -222,7 +238,11 @@ export async function saveSchedule(cfg: SyncConfig, enabled: boolean, times: Syn
   const next: Plist = {
     ...current,
     Label: cfg.label,
-    ProgramArguments: current.ProgramArguments ?? ["/bin/bash", script],
+    // Keep the job's own command when it already runs this script; otherwise run the chosen script.
+    ProgramArguments:
+      Array.isArray(current.ProgramArguments) && (current.ProgramArguments as unknown[]).map(String).includes(script)
+        ? current.ProgramArguments
+        : programFor(script),
     StandardOutPath: current.StandardOutPath ?? logPath,
     StandardErrorPath: current.StandardErrorPath ?? logPath,
   };

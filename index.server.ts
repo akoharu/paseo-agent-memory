@@ -30,7 +30,7 @@ import { buildGraph, type Graph } from "./server/graph";
 import { callOm, OM_CALLER } from "./server/om";
 import { findVaults, isVault, resolveNode, resolveVault } from "./server/setup";
 import { createRepo, findGh, ghAccounts, listRepos, PLUGIN_LABEL, pluginLogPath, pluginScriptPath, testRepo, vaultCapabilities, writePluginScript } from "./server/plugin-sync";
-import { findVaultJobs, jobLoaded, parseRuns, setJobEnabled, runNow, saveSchedule, syncStatus, resolveLogPath, type SyncConfig } from "./server/sync";
+import { findVaultJobs, jobLoaded, jobScript, parseRuns, setJobEnabled, runNow, saveSchedule, syncStatus, resolveLogPath, type SyncConfig } from "./server/sync";
 import { buildIndex, flagsFor, frontmatterAsText, searchNotes, type VaultIndex } from "./server/vault";
 import { cleanRemote, run, tildify } from "./server/util";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
@@ -74,8 +74,11 @@ export default function contribute(server: PluginServerContext) {
     const s = (await current()).sync;
     if (s.mode === "plugin") return { vault, label: PLUGIN_LABEL, scriptPath: pluginScriptPath(), logPath: pluginLogPath() };
     let label = s.launchdLabel;
-    if (!label) label = (await findVaultJobs(vault))[0] ?? "";
-    return { vault, label, scriptPath: s.scriptPath, logPath: s.logPath };
+    if (!label) label = (await findVaultJobs(vault)).filter((l) => l !== PLUGIN_LABEL)[0] ?? "";
+    // No label at all: a new job for the user's own script.
+    if (!label) label = "sh.paseo.agent-memory.custom-sync";
+    const scriptPath = s.scriptPath || (await jobScript(label));
+    return { vault, label, scriptPath, logPath: s.logPath };
   }
 
   /** record_work files into projects/<id>/notes only when that folder exists; otherwise inbox/. */

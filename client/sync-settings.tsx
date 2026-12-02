@@ -17,17 +17,18 @@ import {
 import { type MemorySettings, memorySettings } from "../shared/settings";
 import { Button, Chip, errorText, Muted, relativeTime, StatusDot, tabular, type Theme } from "./kit";
 import { ScheduleEditor, sortTimes, TimesPicker } from "./schedule-editor";
-import { RunRow } from "./settings-screen";
+import { DraftSave, RunRow } from "./settings-screen";
 
 /**
  * Settings > Sync. Two modes:
  * - Plugin sync: the plugin writes its own script and launchd job, and pushes to a GitHub repo
  *   with a gh account you pick. Runs while Paseo is closed.
- * - Your own script: an existing launchd job, for example the vault's eod-push.sh.
+ * - Your own script: a launchd job that runs a script you wrote. You point the plugin to it.
  */
 export function SyncSettings({ theme }: PluginSurfaceProps) {
   const settings = useSettings(memorySettings);
   const [viewMode, setViewMode] = useState<"plugin" | "external" | null>(null);
+  const queryClient = useQueryClient();
   const getSync = useRpc(syncStatusRpc);
   const sync = useQuery({ queryKey: ["sync"], queryFn: () => getSync({}) });
   const c = theme.colors;
@@ -40,6 +41,12 @@ export function SyncSettings({ theme }: PluginSurfaceProps) {
   const mode = viewMode ?? savedMode;
   const setMode = (m: "plugin" | "external") => setViewMode(m);
   const s = sync.data;
+  const saveAndRefresh = async (next: MemorySettings) => {
+    if (await settings.save(next, settings.revision)) {
+      setViewMode(null);
+      await queryClient.invalidateQueries({ queryKey: ["sync"] });
+    }
+  };
 
   return (
     <View style={{ gap: 24 }}>
@@ -57,7 +64,7 @@ export function SyncSettings({ theme }: PluginSurfaceProps) {
             theme={theme}
             selected={mode === "external"}
             title="Your own script"
-            text="Keep an existing launchd job and script, for example the vault's eod-push.sh. The plugin only changes its run times."
+            text="Run a sync script you wrote yourself. Point the plugin to the script; the plugin sets its launchd job and run times."
             onPress={() => setMode("external")}
           />
         </View>
@@ -69,17 +76,42 @@ export function SyncSettings({ theme }: PluginSurfaceProps) {
         <SwitchBack theme={theme} values={values} save={(next) => settings.save(next, settings.revision)} onDone={() => setViewMode(null)} />
       ) : s ? (
         <>
+          <SettingsSection title="Your script">
+            <SettingsCard>
+              <DraftSave
+                theme={theme}
+                label="Script path"
+                initial={values.sync.scriptPath}
+                placeholder={s.scriptPath || "~/path/to/your-sync.sh"}
+                hint={
+                  s.scriptPath
+                    ? `${s.scriptExists ? "Found" : "Not found"}: ${s.scriptPath}. Absolute, ~/..., or relative to the vault. .sh files run with bash; other files must be executable.`
+                    : "Absolute, ~/..., or relative to the vault. .sh files run with bash; other files must be executable."
+                }
+                onSave={(v) => void saveAndRefresh({ ...values, sync: { ...values.sync, mode: "external", scriptPath: v.trim() } })}
+              />
+              <DraftSave
+                theme={theme}
+                label="launchd label"
+                initial={values.sync.launchdLabel}
+                placeholder={s.label || "sh.paseo.agent-memory.custom-sync"}
+                hint={s.installed ? `Job ${s.label} exists${s.loaded ? " and is on" : " but is off"}.` : `No job yet. Saving the schedule creates ${s.label}.`}
+                onSave={(v) => void saveAndRefresh({ ...values, sync: { ...values.sync, mode: "external", launchdLabel: v.trim() } })}
+              />
+              <DraftSave
+                theme={theme}
+                label="Log file (optional)"
+                initial={values.sync.logPath}
+                placeholder={s.logPath || "Read from the launchd job"}
+                hint="Where your script's output goes. The plugin reads it for the run history. Lines like '<ISO time> committed 3 files' and 'FAILED: ...' show best."
+                onSave={(v) => void saveAndRefresh({ ...values, sync: { ...values.sync, mode: "external", logPath: v.trim() } })}
+              />
+            </SettingsCard>
+          </SettingsSection>
           <SettingsSection title="Schedule">
             <View style={{ padding: 16, borderRadius: 12, backgroundColor: c.surface1, borderWidth: 1, borderColor: c.border }}>
-              <ScheduleEditor theme={theme} initialTimes={s.times} initialEnabled={s.loaded} disabledReason={s.problem} />
+              <ScheduleEditor key={`${s.label}|${s.scriptPath}`} theme={theme} initialTimes={s.times} initialEnabled={s.loaded} disabledReason={s.problem} />
             </View>
-          </SettingsSection>
-          <SettingsSection title="Job">
-            <SettingsCard>
-              <SettingsRow label="launchd label" hint={s.label || "Not set"} />
-              <SettingsRow label="Script" hint={s.scriptPath} error={s.scriptExists ? undefined : "Not found"} />
-              <SettingsRow label="Log" hint={s.logPath} />
-            </SettingsCard>
           </SettingsSection>
         </>
       ) : null}
@@ -370,7 +402,7 @@ function PluginSyncForm({
         <SettingsCard>
           <SettingsSwitch
             label="Copy Claude Code memories into the vault"
-            hint={st.canImport ? "Uses the vault's own importer, so Codex and other om clients see them too." : "This vault has no importer (.scripts/migrate-legacy-memory.ts). Skipped."}
+            hint={st.canImport ? "Runs .scripts/migrate-legacy-memory.ts from your vault, so Codex and other om clients see them too." : "Needs an importer script at .scripts/migrate-legacy-memory.ts in the vault. This vault has none, so this step is skipped."}
             value={steps.importClaude && st.canImport}
             disabled={!st.canImport}
             onValueChange={(v) => setSteps({ ...steps, importClaude: v })}
