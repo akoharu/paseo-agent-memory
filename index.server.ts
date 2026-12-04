@@ -1,5 +1,9 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
+  proposalsArchiveRpc,
+  proposalsEditRpc,
+  proposalsListRpc,
+  proposalsSaveRpc,
   sampleVaultRpc,
   githubCreateRepoRpc,
   githubReposRpc,
@@ -28,9 +32,10 @@ import {
 import { memorySettings, type MemorySettings } from "./shared/settings";
 import { activityByDay, activityByProject, readAudit, readRegistry, registryPath, registrySupported, writeRegistry } from "./server/audit";
 import { buildGraph, type Graph } from "./server/graph";
-import { callOm, OM_CALLER } from "./server/om";
+import { callOm, OM_CALLER, openOm } from "./server/om";
 import { findVaults, isVault, resolveNode, resolveVault } from "./server/setup";
 import { makeDemoVault } from "./server/demo-vault";
+import { archiveBatch, editItem, listBatches, newProposalsFile, proposalsDir, saveItems } from "./server/proposals";
 import { createRepo, dataDir, findGh, ghAccounts, listRepos, PLUGIN_LABEL, pluginLogPath, pluginScriptPath, testRepo, vaultCapabilities, writePluginScript } from "./server/plugin-sync";
 import { findVaultJobs, jobLoaded, jobScript, parseRuns, setJobEnabled, runNow, saveSchedule, syncStatus, resolveLogPath, type SyncConfig } from "./server/sync";
 import { buildIndex, flagsFor, frontmatterAsText, searchNotes, type VaultIndex } from "./server/vault";
@@ -140,6 +145,36 @@ export default function contribute(server: PluginServerContext) {
   }
 
   // ---------- RPCs ----------
+
+  // ---------- proposed memories ----------
+
+  server.handle(proposalsListRpc, async () => ({ batches: listBatches() }));
+
+  server.handle(proposalsEditRpc, async ({ id, index, item }) => {
+    editItem(id, index, item);
+    return { ok: true };
+  });
+
+  server.handle(proposalsArchiveRpc, async ({ id }) => {
+    archiveBatch(id);
+    return { ok: true };
+  });
+
+  server.handle(proposalsSaveRpc, async ({ id, indexes }) => {
+    const vault = await vaultOrThrow();
+    const node = await resolveNode((await current()).nodePath);
+    if (!node.path) throw new Error("Node 24 or newer was not found, so om cannot run.");
+    // The plugin's om client sends no MCP roots, so om does not treat it as "inside the vault".
+    const om = await openOm(vault, node.path);
+    let results;
+    try {
+      results = await saveItems(id, indexes, (args) => om.call("remember", args, 90_000));
+    } finally {
+      om.close();
+    }
+    if (results.some((r) => r.status === "saved")) load(vault, false, true);
+    return { results };
+  });
 
   server.handle(sampleVaultRpc, async () => {
     const path = join(dataDir(), "sample-vault");
@@ -463,14 +498,22 @@ export default function contribute(server: PluginServerContext) {
     const vault = await vaultOrThrow();
     const c = load(vault, true);
     // A correction preview may have no text yet; show the shape of the prompt anyway.
-    const { title, prompt } = agentPrompt(task, c.index, projectIds(vault, c.index), noteId, correction || "(your corrected fact)");
+    const { title, prompt } = agentPrompt(task, c.index, projectIds(vault, c.index), noteId, correction || "(your corrected fact)", {
+      proposalsPath: tildify(join(proposalsDir(), "<this run>.jsonl")),
+      scratchDir: tildify(join(dataDir(), "scratch")),
+    });
     return { title, prompt, cwd: tildify(vault) };
   });
 
   server.handle(agentStartRpc, async ({ task, noteId, correction, provider, modeId, thinkingOptionId }, { paseo }) => {
     const vault = await vaultOrThrow();
     const c = load(vault, true);
-    const { title, prompt } = agentPrompt(task, c.index, projectIds(vault, c.index), noteId, correction);
+    const scratchDir = join(dataDir(), "scratch");
+    mkdirSync(scratchDir, { recursive: true });
+    const { title, prompt } = agentPrompt(task, c.index, projectIds(vault, c.index), noteId, correction, {
+      proposalsPath: newProposalsFile(task),
+      scratchDir,
+    });
     const resolved = await resolveProvider(paseo, provider || (await current()).agentProvider || "claude");
     const workspace = await paseo.workspaces.open(vault);
     const agent = await workspace.agents.create({

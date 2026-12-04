@@ -22,6 +22,7 @@ import { AgentSheet, type AgentRequest } from "./agent-sheet";
 import { GraphView } from "./graph-view";
 import { Button, Chip, clock, errorText, levelColor, Muted, projectColor, relativeTime, SectionTitle, StatusDot, tabular, type Theme } from "./kit";
 import { NoteSheet } from "./note-sheet";
+import { ProposalsCard, ProposalsSheet } from "./proposals";
 import { Onboarding, SampleBanner } from "./onboarding";
 import { ScheduleEditor } from "./schedule-editor";
 
@@ -70,6 +71,7 @@ export function MainScreen({ theme, layout, navigation, params }: PluginScreenPr
   const [selected, setSelected] = useState<number | null>(null);
   const [openNote, setOpenNote] = useState<string | null>(params.note ?? null);
   const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [proposalsOpen, setProposalsOpen] = useState(false);
   const [centerRequest, setCenterRequest] = useState<{ index: number; nonce: number } | null>(null);
 
   const nodes = graph.data?.nodes ?? [];
@@ -270,6 +272,8 @@ export function MainScreen({ theme, layout, navigation, params }: PluginScreenPr
         reloading={reloading}
       />
 
+      <ProposalsCard theme={theme} onReview={() => setProposalsOpen(true)} />
+
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
         {tileIds(checks).map((id) => {
           const check = byId.get(id);
@@ -408,6 +412,8 @@ export function MainScreen({ theme, layout, navigation, params }: PluginScreenPr
           setAgentRequest({ task: "correct-note", noteId });
         }}
       />
+
+      <ProposalsSheet theme={theme} open={proposalsOpen} onClose={() => setProposalsOpen(false)} />
 
       <AgentSheet
         theme={theme}

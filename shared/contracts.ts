@@ -331,3 +331,55 @@ export const sampleVaultRpc = defineRpc({
   /** Absolute path of a fictional sample vault the plugin built in its data folder. */
   output: z.object({ path: z.string() }),
 });
+
+// ---------- Proposed memories (agents in the vault cannot call om remember) ----------
+
+export const ProposalSchema = z.object({
+  title: z.string().min(3).max(300),
+  body: z.string().min(3).max(8000),
+  confidence: z.enum(["verified", "inferred", "unverified"]),
+  verification: z.string().max(1000).optional(),
+  scope: z.enum(["general", "platform", "project"]),
+  generality: z.string().max(1000).optional(),
+  projects: z.array(z.string()).optional(),
+  platforms: z.array(z.string()).optional(),
+  links: z.array(z.string()).optional(),
+  supersedes: z.array(z.string()).optional(),
+});
+export type Proposal = z.infer<typeof ProposalSchema>;
+
+export const ProposalStatus = z.enum(["new", "saved", "duplicate", "failed", "skipped"]);
+
+export const proposalsListRpc = defineRpc({
+  name: "proposals.list",
+  input: z.object({}),
+  output: z.object({
+    batches: z.array(
+      z.object({
+        id: z.string(),
+        task: z.string(),
+        createdAt: z.string(),
+        invalidLines: z.number(),
+        items: z.array(ProposalSchema.extend({ index: z.number(), status: ProposalStatus, message: z.string().nullable() })),
+      }),
+    ),
+  }),
+});
+
+export const proposalsSaveRpc = defineRpc({
+  name: "proposals.save",
+  input: z.object({ id: z.string(), indexes: z.array(z.number().int().min(0)).min(1).max(100) }),
+  output: z.object({ results: z.array(z.object({ index: z.number(), status: ProposalStatus, message: z.string() })) }),
+});
+
+export const proposalsEditRpc = defineRpc({
+  name: "proposals.edit",
+  input: z.object({ id: z.string(), index: z.number().int().min(0), item: ProposalSchema }),
+  output: z.object({ ok: z.boolean() }),
+});
+
+export const proposalsArchiveRpc = defineRpc({
+  name: "proposals.archive",
+  input: z.object({ id: z.string() }),
+  output: z.object({ ok: z.boolean() }),
+});

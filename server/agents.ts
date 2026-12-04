@@ -1,14 +1,31 @@
 import type { AgentTask } from "../shared/contracts";
 import { flagsFor, type VaultIndex } from "./vault";
 
-const rules = (memoryRoot: string) => [
-  "Rules for this vault:",
-  `- Never edit or delete files under ${memoryRoot}/. Change a memory only through the om MCP tools: call \`remember\` with \`supersedes\` set to the exact old title.`,
-  "- Search with om `search` before you write, so you do not create a duplicate.",
-  "- Never commit or push. The user's sync job does that.",
-  "- Use plain, short English in every note you write.",
-  "- End with a short report: what you changed, what you left, and why.",
-].join("\n");
+/** Where an agent run puts its proposed memories and its scratch files. Both live outside the vault. */
+export interface AgentOutput {
+  proposalsPath: string;
+  scratchDir: string;
+}
+
+const rules = (memoryRoot: string, out: AgentOutput) =>
+  [
+    "Rules for this vault:",
+    `- Never edit or delete files under ${memoryRoot}/.`,
+    "- om refuses `remember` from a session inside the vault, so never use it here. Propose memories instead:",
+    `  append one JSON object per line to ${out.proposalsPath}`,
+    '  Fields: "title" (the lesson stated as a claim), "body" (the full lesson for someone with none of your context: what is true, why, and what to do),',
+    '  "confidence" ("verified" | "inferred" | "unverified"), "verification" (how you checked, required for verified),',
+    '  "scope" ("project" | "platform" | "general"), "projects" (list of project ids for scope project), "platforms" (list, for scope platform),',
+    '  "supersedes" (exact titles of memories this corrects), "links" (titles of related notes).',
+    "  Example line:",
+    '  {"title":"RouterOS /rest/log returns oldest entries first","body":"...","confidence":"verified","verification":"Read 200 entries on the test router.","scope":"platform","platforms":["routeros"]}',
+    "  The user reviews these in Agent memory and saves the ones they accept through om.",
+    "- Before you propose, search with om `search` or grep the vault, so you do not propose a duplicate.",
+    `- Do not create scratch files in the vault. Put working files in ${out.scratchDir}.`,
+    "- Never commit or push. The user's sync job does that.",
+    "- Use plain, short English in every note you write.",
+    "- End with a short report: what you changed, how many memories you proposed, what you left, and why.",
+  ].join("\n");
 
 function list(index: VaultIndex, ids: string[], max: number): string {
   const lines = ids.slice(0, max).map((id) => `- ${index.byId.get(id)?.title ?? id} (${id})`);
@@ -29,6 +46,7 @@ export function agentPrompt(
   registeredProjects: string[],
   noteId?: string,
   correction?: string,
+  out: AgentOutput = { proposalsPath: "<proposals file>", scratchDir: "<scratch folder>" },
 ): { title: string; prompt: string } {
   switch (task) {
     case "process-inbox": {
@@ -44,12 +62,12 @@ export function agentPrompt(
           `For each note in ${index.layout.inbox}/:`,
           "1. Read `source_repo` in its frontmatter. If it is a known project id, move the note with `git mv` to projects/<id>/notes/ (create the folder). Keep the file name.",
           `2. If \`source_repo\` is missing or unknown, leave the note in ${index.layout.inbox}/ and list it in your report.`,
-          "3. If the record holds a durable lesson that would help in another repo and no memory has it yet, call om `remember` with the right projects and confidence.",
+          "3. If the record holds a durable lesson that would help in another repo and no memory has it yet, propose it (see the rules below).",
           "",
           `Notes in the inbox (${ids.length}):`,
           list(index, ids, 120),
           "",
-          rules(index.layout.memoryRoot),
+          rules(index.layout.memoryRoot, out),
         ].join("\n"),
       };
     }
@@ -62,14 +80,14 @@ export function agentPrompt(
           "",
           "For each one:",
           "- Check the claim against a source you can read: the repo on this machine, a document, or a command output.",
-          "- If it is correct, call om `remember` with the same lesson, confidence `verified`, a `verification` line that says how you checked, the same `projects`, and `supersedes` set to the old title.",
-          "- If it is wrong, file the corrected lesson the same way, and say what was wrong.",
+          "- If it is correct, propose the same lesson with confidence `verified`, a `verification` line that says how you checked, the same `projects`, and `supersedes` set to the old title.",
+          "- If it is wrong, propose the corrected lesson the same way, and say in the body what was wrong.",
           "- If you cannot check it, leave it as it is.",
           "",
           `Inferred memories (${ids.length}):`,
           list(index, ids, 40),
           "",
-          rules(index.layout.memoryRoot),
+          rules(index.layout.memoryRoot, out),
         ].join("\n"),
       };
     }
@@ -86,7 +104,7 @@ export function agentPrompt(
           `Memories with no links (${ids.length}):`,
           list(index, ids, 60),
           "",
-          rules(index.layout.memoryRoot),
+          rules(index.layout.memoryRoot, out),
         ].join("\n"),
       };
     }
@@ -97,12 +115,12 @@ export function agentPrompt(
         prompt: [
           "These memories are scoped to a project but name no project, so no agent can recall them.",
           `Known project ids: ${registeredProjects.join(", ")}.`,
-          "For each one, decide the right project from its content and `origin`. Then call om `remember` with the same lesson, the right `projects` (or scope `general` / `platform` if it reaches further), and `supersedes` set to the old title.",
+          "For each one, decide the right project from its content and `origin`. Then propose the same lesson with the right `projects` (or scope `general` / `platform` if it reaches further), and `supersedes` set to the old title.",
           "",
           `Memories with no project (${ids.length}):`,
           list(index, ids, 40),
           "",
-          rules(index.layout.memoryRoot),
+          rules(index.layout.memoryRoot, out),
         ].join("\n"),
       };
     }
@@ -116,13 +134,13 @@ export function agentPrompt(
           `/om-correct "${correction.trim().replace(/"/g, "'")}"`,
           "",
           `The note that holds the old fact: ${n.title} (${n.id}).`,
-          `If the old fact is a memory under ${index.layout.memoryRoot}/, file the correction with om \`remember\` and \`supersedes\` set to its exact title.`,
+          `If the old fact is a memory under ${index.layout.memoryRoot}/, do not edit it: propose the corrected memory with \`supersedes\` set to its exact title.`,
           "",
-          rules(index.layout.memoryRoot),
+          rules(index.layout.memoryRoot, out),
         ].join("\n"),
       };
     }
     case "vault-audit":
-      return { title: "Memory: vault audit", prompt: ["/om-vault-audit", "", rules(index.layout.memoryRoot)].join("\n") };
+      return { title: "Memory: vault audit", prompt: ["/om-vault-audit", "", rules(index.layout.memoryRoot, out)].join("\n") };
   }
 }

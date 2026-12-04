@@ -87,6 +87,13 @@ and never commits. Your last choice is remembered.
 <tr>
 <td valign="top">
 
+### Proposed memories, reviewed by you
+
+`om` does not accept memory writes from a session inside the vault, so maintenance agents
+propose memories instead. The report card shows how many wait. Read each one, edit the title,
+body, scope, or projects, pick the good ones, and the plugin saves them through `om`, which
+still validates them and rejects near-duplicates.
+
 ### Read any note
 
 Markdown body, confidence, scope, how it is known, links in and out, and "Correct this",

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.0 (beta)
+
+Found in real use: om refuses `remember` from any session inside the vault ("the vault does
+not write to its own memory layer"). Maintenance agents work in the vault, so they could not
+save the lessons they found.
+
+- Proposed memories: agents now append proposals (JSON lines) to a file outside the vault.
+  The report card shows how many wait, and a review sheet lets you read, edit (title, body,
+  scope, projects, confidence), pick, and save them. The plugin saves through its own om
+  session, so om still validates, checks for near-duplicates, and logs every write.
+- Nothing is picked by default; saving memory is always a deliberate choice.
+- Agents keep scratch files out of the vault.
+- One om session per save, about 2 seconds per memory, sent in chunks of five.
+
+
 ## 0.2.0 (beta)
 
 - Works with stock obsidian-mind: folder names come from `vault-manifest.json`, and the
