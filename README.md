@@ -9,6 +9,7 @@
 A [Paseo](https://paseo.sh) plugin for the shared memory vault of your Claude Code and Codex agents,
 built on [obsidian-mind](https://github.com/breferrari/obsidian-mind) and its `om` MCP server.
 
+![Status beta](https://img.shields.io/badge/status-beta-d29922)
 ![Paseo 0.18.2+](https://img.shields.io/badge/Paseo-0.18.2%2B-2f81f7)
 ![macOS](https://img.shields.io/badge/schedule-macOS%20launchd-555)
 ![React Native](https://img.shields.io/badge/UI-desktop%20%C2%B7%20web%20%C2%B7%20phone-8957e5)
@@ -148,9 +149,22 @@ flowchart LR
 
 ## Setup
 
-1. Have an obsidian-mind vault with the `om` MCP server, and Node 24 or newer for `om`.
-2. Install the plugin in Paseo, then open **Agent memory** in the sidebar.
-3. The plugin finds the vault, Node, and an existing launchd sync job on its own. If it does not, set them in **Settings → Plugins → Agent memory**.
+1. Install the plugin in Paseo, then open **Agent memory** in the sidebar.
+2. The plugin looks for your obsidian-mind vault (through your Claude Code `om` registration and the usual folders). Pick one it found, enter a path, or press **Try with a sample vault** to explore with fictional data first.
+3. For backups, open **Settings → Plugins → Agent memory → Sync**, pick a GitHub account from `gh`, a repository, and run times.
+
+## Compatibility
+
+| | Status |
+| --- | --- |
+| **Paseo** | 0.18.2 or newer, desktop, web, iOS, and Android |
+| **Vault** | obsidian-mind with the `om` MCP server. Folder names are read from `vault-manifest.json` (`memory_root`, `mcp_inbox`). |
+| **Projects** | Stock `om` names projects after the repo folder. If your `om` reads an `om-projects.json` registry (git remote → project id), the plugin finds it and adds the "Unmatched repos" check and a registry editor. |
+| **Sync and schedule** | macOS only (launchd). Push needs the GitHub CLI (`gh`) with a logged-in account. Reading the vault works on any OS. |
+| **Optional** | A `.scripts/migrate-legacy-memory.ts` importer in the vault (copies Claude Code native memories) and a QMD install for search refresh. Sync skips these steps when they are missing. |
+
+This is a **beta**. It is used every day on one real vault, and the core paths are covered by tests,
+but expect rough edges. Please open an issue with what you saw.
 
 | Setting | Default | Used for |
 | --- | --- | --- |
@@ -178,14 +192,15 @@ blocks changes that look like API keys or tokens.
 ```sh
 npm install
 npm run typecheck
+npm test                           # vault parser, graph, sync log, sync script, prompts
 paseo plugin install "$PWD"        # first time
 paseo plugin reload agent-memory   # after each change
 ```
 
-Make a fictional vault for screenshots and demos:
+Make a fictional vault for screenshots and demos (`--stock` leaves out `om-projects.json`):
 
 ```sh
-node scripts/make-demo-vault.mjs /tmp/acme-vault
+npx tsx scripts/make-demo-vault.ts /tmp/acme-vault
 paseo plugin install "$PWD" --id agent-memory-demo
 # then set the demo instance's vault path to /tmp/acme-vault in its settings
 ```

@@ -1,22 +1,13 @@
-#!/usr/bin/env node
-// Build a fictional obsidian-mind vault for screenshots and demos.
-// Everything here is invented ("Acme"). Usage: node scripts/make-demo-vault.mjs /tmp/acme-vault
 import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const root = process.argv[2];
-if (!root) {
-  console.error("Usage: node scripts/make-demo-vault.mjs <empty-folder>");
-  process.exit(1);
-}
-
-// Deterministic random, so every run builds the same vault.
-let seed = 42;
-const rand = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
-const pick = (list) => list[Math.floor(rand() * list.length)];
+/**
+ * Build a fictional obsidian-mind vault ("Acme") for demos, screenshots, and tests.
+ * Everything in it is invented. The same call always builds the same vault (deterministic random).
+ * registry: also write om-projects.json, the optional project registry some om builds use.
+ */
 const DAY = 86_400_000;
-const now = Date.now();
 
 const PROJECTS = {
   storefront: [
@@ -122,16 +113,22 @@ const GENERAL = [
   "Record a decision note when you reject an obvious approach",
 ];
 
-const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60);
-const iso = (t) => new Date(t).toISOString().slice(0, 10);
 
-rmSync(root, { recursive: true, force: true });
+export function makeDemoVault(root: string, options: { registry?: boolean } = {}): { memories: number; inbox: number; omCalls: number } {
+  let seed = 42;
+  const rand = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+  const pick = <T,>(list: T[]): T => list[Math.floor(rand() * list.length)]!;
+  const now = Date.now();
+  const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60);
+  const iso = (t: number) => new Date(t).toISOString().slice(0, 10);
+
+  rmSync(root, { recursive: true, force: true });
 for (const d of ["memories/2026/11", "memories/2026/12", "inbox", "brain", "reference", "projects", ".claude/scripts", ".scripts", "logs"]) {
   mkdirSync(join(root, d), { recursive: true });
 }
 
 writeFileSync(join(root, "vault-manifest.json"), JSON.stringify({ template: "obsidian-mind", version: "9.1.0", memory_root: "memories", mcp_inbox: "inbox" }, null, 2));
-writeFileSync(
+if (options.registry !== false) writeFileSync(
   join(root, "om-projects.json"),
   JSON.stringify(
     {
@@ -149,21 +146,35 @@ writeFileSync(
 );
 
 // ---- memories ----
-const memories = [];
+interface Mem {
+  id: number;
+  title: string;
+  projects: string[];
+  scope: string;
+  age: number;
+  confidence: string;
+  file: string;
+  alias: string;
+  links: Set<Mem>;
+  supersededBy?: Mem;
+}
+const memories: Mem[] = [];
+const add = (title: string, projects: string[], scope: string) =>
+  memories.push({ id: 0, title, projects, scope, age: 0, confidence: "inferred", file: "", alias: "", links: new Set() });
 for (const [project, lessons] of Object.entries(PROJECTS)) {
   for (const lesson of lessons) {
-    memories.push({ title: lesson, projects: [project], scope: "project" });
+    add(lesson, [project], "project");
     // A second, related lesson per item gives the clusters more body.
-    if (rand() < 0.85) memories.push({ title: `${lesson.split(";")[0]}: how to check it`, projects: [project], scope: "project" });
-    if (rand() < 0.6) memories.push({ title: `${lesson.split(";")[0]}: what broke when we missed it`, projects: [project], scope: "project" });
+    if (rand() < 0.85) add(`${lesson.split(";")[0]}: how to check it`, [project], "project");
+    if (rand() < 0.6) add(`${lesson.split(";")[0]}: what broke when we missed it`, [project], "project");
   }
 }
-for (const g of GENERAL) memories.push({ title: g, projects: [], scope: "general" });
+for (const g of GENERAL) add(g, [], "general");
 // A few lessons that reach two projects.
-memories.push({ title: "Order ids are UUIDv7, so they sort by creation time", projects: ["storefront", "payments-api"], scope: "project" });
-memories.push({ title: "Payment events feed the revenue model within 5 minutes", projects: ["payments-api", "data-pipeline"], scope: "project" });
-memories.push({ title: "Mobile and web share the same session service", projects: ["mobile-app", "storefront"], scope: "project" });
-memories.push({ title: "Queue workers restart on deploy; jobs must be safe to retry", projects: ["infra", "payments-api"], scope: "project" });
+add("Order ids are UUIDv7, so they sort by creation time", ["storefront", "payments-api"], "project");
+add("Payment events feed the revenue model within 5 minutes", ["payments-api", "data-pipeline"], "project");
+add("Mobile and web share the same session service", ["mobile-app", "storefront"], "project");
+add("Queue workers restart on deploy; jobs must be safe to retry", ["infra", "payments-api"], "project");
 
 memories.forEach((m, i) => {
   m.id = i;
@@ -174,8 +185,8 @@ memories.forEach((m, i) => {
 });
 
 // Links: mostly inside the project, sometimes across. About a fifth stay without links.
-const byProject = new Map();
-for (const m of memories) for (const p of m.projects.length ? m.projects : ["_general"]) (byProject.get(p) ?? byProject.set(p, []).get(p)).push(m);
+const byProject = new Map<string, Mem[]>();
+for (const m of memories) for (const p of m.projects.length ? m.projects : ["_general"]) (byProject.get(p) ?? byProject.set(p, []).get(p)!).push(m);
 for (const m of memories) {
   m.links = new Set();
   if (rand() < 0.3) continue;
@@ -188,15 +199,17 @@ for (const m of memories) {
 }
 
 // Replaced memories: an older inferred note corrected by a newer verified one.
-const superseded = [];
+const superseded: Mem[] = [];
 for (const m of memories.filter((x) => x.confidence === "inferred").slice(0, 8)) {
-  const newer = {
+  const newer: Mem = {
     id: memories.length + superseded.length,
     title: `${m.title} (corrected)`,
     projects: m.projects,
     scope: m.scope,
     age: Math.max(0, m.age - 5),
     confidence: "verified",
+    file: "",
+    alias: "",
     links: new Set([m]),
   };
   newer.alias = slug(newer.title);
@@ -257,7 +270,7 @@ for (let i = 0; i < 34; i++) {
 
 // ---- brain topic notes that link a few memories ----
 const verified = memories.filter((m) => m.confidence === "verified");
-for (const [name, n] of [["Gotchas", 12], ["Patterns", 8], ["Key Decisions", 6]]) {
+for (const [name, n] of [["Gotchas", 12], ["Patterns", 8], ["Key Decisions", 6]] as const) {
   const picks = Array.from({ length: n }, () => pick(verified));
   writeFileSync(
     join(root, "brain", `${name}.md`),
@@ -267,8 +280,8 @@ for (const [name, n] of [["Gotchas", 12], ["Patterns", 8], ["Key Decisions", 6]]
 
 // ---- om audit log: 30 days of agent calls ----
 const callers = ["storefront", "payments-api", "mobile-app", "data-pipeline", "infra"];
-const weight = { storefront: 9, "payments-api": 7, "mobile-app": 5, "data-pipeline": 3, infra: 2 };
-const rows = [];
+const weight: Record<string, number> = { storefront: 9, "payments-api": 7, "mobile-app": 5, "data-pipeline": 3, infra: 2 };
+const rows: Array<Record<string, string>> = [];
 for (let d = 29; d >= 0; d--) {
   for (const c of callers) {
     const n = Math.floor(rand() * weight[c] * (d < 7 ? 1.6 : 1));
@@ -281,21 +294,21 @@ for (let d = 29; d >= 0; d--) {
 }
 for (let k = 0; k < 4; k++) rows.push({ action: "recall", caller: "scratch-repo", project: "scratch-repo", at: new Date(now - k * 2 * DAY).toISOString() });
 rows.push({ tool: "remember", reason: "missing body", action: "refused", caller: "mobile-app", at: new Date(now - 3 * DAY).toISOString() });
-rows.sort((a, b) => a.at.localeCompare(b.at));
+rows.sort((a, b) => a.at!.localeCompare(b.at!));
 writeFileSync(join(root, ".claude", "om-mcp-audit.jsonl"), rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
 
 // ---- sync script and log ----
 writeFileSync(join(root, ".scripts", "sync.sh"), "#!/bin/bash\necho demo sync\n", { mode: 0o755 });
-const log = [];
+const log: string[] = [];
 for (let d = 6; d >= 0; d--) {
   const t = new Date(now - d * DAY);
   t.setHours(18, 0, 5, 0);
   if (t.getTime() > now) continue;
-  const stamp = (s) => {
+  const stamp = (s: number) => {
     const x = new Date(t.getTime() + s * 1000);
     const off = -x.getTimezoneOffset();
     const sign = off >= 0 ? "+" : "-";
-    const pad = (v) => String(Math.abs(v)).padStart(2, "0");
+    const pad = (v: number) => String(Math.abs(v)).padStart(2, "0");
     return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}T${pad(x.getHours())}:${pad(x.getMinutes())}:${pad(x.getSeconds())}${sign}${pad(Math.trunc(off / 60))}${pad(off % 60)}`;
   };
   const files = 8 + Math.floor(rand() * 30);
@@ -307,11 +320,11 @@ for (let d = 6; d >= 0; d--) {
 writeFileSync(join(root, "logs", "sync.log"), log.join("\n") + "\n");
 
 // ---- git, so the sync strip has a backup state ----
-const git = (...args) => execFileSync("git", ["-C", root, ...args], { stdio: "ignore" });
+const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { stdio: "ignore" });
 git("init", "-q", "-b", "main");
 git("add", "-A");
 git("-c", "user.name=Acme Bot", "-c", "user.email=bot@example.com", "commit", "-q", "-m", "Demo vault snapshot");
 git("remote", "add", "origin", "https://github.com/acme/agent-memory.git");
 
-console.log(`Demo vault: ${root}`);
-console.log(`  ${memories.length} memories, 34 inbox records, ${rows.length} om calls`);
+return { memories: memories.length, inbox: 34, omCalls: rows.length };
+}

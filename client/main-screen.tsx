@@ -22,9 +22,11 @@ import { AgentSheet, type AgentRequest } from "./agent-sheet";
 import { GraphView } from "./graph-view";
 import { Button, Chip, clock, errorText, levelColor, Muted, projectColor, relativeTime, SectionTitle, StatusDot, tabular, type Theme } from "./kit";
 import { NoteSheet } from "./note-sheet";
+import { Onboarding, SampleBanner } from "./onboarding";
 import { ScheduleEditor } from "./schedule-editor";
 
-const TILE_IDS = ["inbox", "inferred", "orphan", "identity"] as const;
+// The fourth tile is "Unmatched repos" when the vault has a project registry, else "Memories with no project".
+const tileIds = (checks: HealthCheck[]) => ["inbox", "inferred", "orphan", checks.some((x) => x.id === "identity") ? "identity" : "no-project"];
 
 export function MainScreen({ theme, layout, navigation, params }: PluginScreenProps) {
   const c = theme.colors;
@@ -193,6 +195,9 @@ export function MainScreen({ theme, layout, navigation, params }: PluginScreenPr
 
   // ----- loading and setup states -----
   const firstError = graph.error ?? overview.error;
+  if (firstError && !graph.data && /No memory vault found/.test(errorText(firstError))) {
+    return <Onboarding theme={theme} compact={compact} problem={errorText(firstError)} />;
+  }
   if (firstError && !graph.data) {
     return (
       <Centered theme={theme}>
@@ -220,7 +225,7 @@ export function MainScreen({ theme, layout, navigation, params }: PluginScreenPr
   const byId = new Map(checks.map((x) => [x.id, x]));
   const routing = byId.get("routing");
   const vaultName = graph.data.vaultPath.split("/").filter(Boolean).pop() ?? "";
-  const otherChecks = checks.filter((x) => !TILE_IDS.includes(x.id as (typeof TILE_IDS)[number]) && x.id !== "routing" && x.id !== "refused" && x.count > 0);
+  const otherChecks = checks.filter((x) => !tileIds(checks).includes(x.id) && x.id !== "routing" && x.id !== "refused" && x.count > 0);
   const graphHeight = compact ? 440 : 680;
   const selectedNode = selected !== null ? nodes[selected] : undefined;
   const searching = query.trim().length >= 2;
@@ -247,6 +252,7 @@ export function MainScreen({ theme, layout, navigation, params }: PluginScreenPr
 
   return (
     <ScrollView style={{ flex: 1, backgroundColor: c.surface0 }} contentContainerStyle={{ padding: compact ? 16 : 24, gap: compact ? 16 : 20, maxWidth: 1600, width: "100%", alignSelf: "center" }}>
+      {/\/sample-vault$/.test(graph.data.vaultPath) ? <SampleBanner theme={theme} onOpenSettings={() => host.openSettings("general")} /> : null}
       <SyncStrip
         theme={theme}
         compact={compact}
@@ -265,7 +271,7 @@ export function MainScreen({ theme, layout, navigation, params }: PluginScreenPr
       />
 
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
-        {TILE_IDS.map((id) => {
+        {tileIds(checks).map((id) => {
           const check = byId.get(id);
           if (!check) return null;
           const needsFolders = id === "inbox" && !!routing && routing.count > 0;
@@ -561,7 +567,11 @@ function SyncStrip({
         ) : null}
         <Button theme={theme} compact variant="quiet" label={reloading ? "Reloading" : "Reload"} icon="RefreshCw" busy={reloading} onPress={onRefresh} />
         <Button theme={theme} compact label="Schedule" icon="CalendarClock" onPress={onSchedule} />
-        <Button theme={theme} compact variant="primary" label={running ? "Syncing" : "Run sync now"} icon="UploadCloud" busy={running} disabled={!!sync?.problem && !sync.scriptExists} onPress={onRun} />
+        {sync && !sync.scriptExists ? (
+          <Button theme={theme} compact variant="primary" label="Set up sync" icon="Settings" onPress={() => host.openSettings("sync")} />
+        ) : (
+          <Button theme={theme} compact variant="primary" label={running ? "Syncing" : "Run sync now"} icon="UploadCloud" busy={running} onPress={onRun} />
+        )}
       </View>
     </View>
   );

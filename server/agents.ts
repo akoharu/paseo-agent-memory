@@ -1,9 +1,9 @@
 import type { AgentTask } from "../shared/contracts";
 import { flagsFor, type VaultIndex } from "./vault";
 
-const RULES = [
+const rules = (memoryRoot: string) => [
   "Rules for this vault:",
-  "- Never edit or delete files under memories/. Change a memory only through the om MCP tools: call `remember` with `supersedes` set to the exact old title.",
+  `- Never edit or delete files under ${memoryRoot}/. Change a memory only through the om MCP tools: call \`remember\` with \`supersedes\` set to the exact old title.`,
   "- Search with om `search` before you write, so you do not create a duplicate.",
   "- Never commit or push. The user's sync job does that.",
   "- Use plain, short English in every note you write.",
@@ -36,20 +36,20 @@ export function agentPrompt(
       return {
         title: "Memory: file the inbox",
         prompt: [
-          "File the work records in inbox/ of this obsidian-mind vault.",
+          `File the work records in ${index.layout.inbox}/ of this obsidian-mind vault.`,
           "",
-          "Why they are there: om `record_work` writes to projects/<project>/notes/ only when that folder exists. When it does not, the record falls back to inbox/.",
-          `Known project ids: ${registeredProjects.join(", ") || "(none, read om-projects.json)"}.`,
+          `Why they are there: om \`record_work\` writes to projects/<project>/notes/ only when that folder exists. When it does not, the record falls back to ${index.layout.inbox}/.`,
+          `Known project ids: ${registeredProjects.join(", ") || "(none found; use the projects named in the notes)"}.`,
           "",
-          "For each note in inbox/:",
+          `For each note in ${index.layout.inbox}/:`,
           "1. Read `source_repo` in its frontmatter. If it is a known project id, move the note with `git mv` to projects/<id>/notes/ (create the folder). Keep the file name.",
-          "2. If `source_repo` is missing or unknown, leave the note in inbox/ and list it in your report.",
+          `2. If \`source_repo\` is missing or unknown, leave the note in ${index.layout.inbox}/ and list it in your report.`,
           "3. If the record holds a durable lesson that would help in another repo and no memory has it yet, call om `remember` with the right projects and confidence.",
           "",
           `Notes in the inbox (${ids.length}):`,
           list(index, ids, 120),
           "",
-          RULES,
+          rules(index.layout.memoryRoot),
         ].join("\n"),
       };
     }
@@ -69,7 +69,7 @@ export function agentPrompt(
           `Inferred memories (${ids.length}):`,
           list(index, ids, 40),
           "",
-          RULES,
+          rules(index.layout.memoryRoot),
         ].join("\n"),
       };
     }
@@ -86,7 +86,7 @@ export function agentPrompt(
           `Memories with no links (${ids.length}):`,
           list(index, ids, 60),
           "",
-          RULES,
+          rules(index.layout.memoryRoot),
         ].join("\n"),
       };
     }
@@ -102,7 +102,7 @@ export function agentPrompt(
           `Memories with no project (${ids.length}):`,
           list(index, ids, 40),
           "",
-          RULES,
+          rules(index.layout.memoryRoot),
         ].join("\n"),
       };
     }
@@ -116,13 +116,13 @@ export function agentPrompt(
           `/om-correct "${correction.trim().replace(/"/g, "'")}"`,
           "",
           `The note that holds the old fact: ${n.title} (${n.id}).`,
-          "If the old fact is a memory under memories/, file the correction with om `remember` and `supersedes` set to its exact title.",
+          `If the old fact is a memory under ${index.layout.memoryRoot}/, file the correction with om \`remember\` and \`supersedes\` set to its exact title.`,
           "",
-          RULES,
+          rules(index.layout.memoryRoot),
         ].join("\n"),
       };
     }
     case "vault-audit":
-      return { title: "Memory: vault audit", prompt: ["/om-vault-audit", "", RULES].join("\n") };
+      return { title: "Memory: vault audit", prompt: ["/om-vault-audit", "", rules(index.layout.memoryRoot)].join("\n") };
   }
 }

@@ -163,8 +163,10 @@ export function clock(h: number, m: number): string {
   return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
 }
 
+/** The readable part of an error: drop the RPC transport prefix and trailing request details. */
 export function errorText(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
+  const raw = e instanceof Error ? e.message : String(e);
+  return raw.replace(/^Request failed:\s*/i, "").replace(/\s*requestType=\S+.*$/s, "").trim() || raw;
 }
 
 /** Readable luminance check, so data colors can adapt to light and dark themes. */

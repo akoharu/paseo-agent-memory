@@ -17,8 +17,10 @@ Agent memory shows the shared memory of your coding agents inside Paseo. It work
 
 ## Setup
 
+- The plugin is in beta.
+- An obsidian-mind vault with the `om` MCP server. The plugin finds the vault and the Node binary from your Claude Code `om` registration, or you pick one on the first screen. You can also try it with a fictional sample vault first.
 - macOS for scheduling (launchd). Reading the vault works on any daemon OS.
-- An obsidian-mind vault with the `om` MCP server. The plugin finds the vault and the Node binary from your Claude Code `om` registration, or you set them in settings.
+- Stock `om` names projects after repo folders. If your `om` uses an `om-projects.json` registry, the plugin also checks and edits it.
 - Node 24 or newer for `om`.
 - For GitHub backup: the GitHub CLI (gh) with at least one account logged in, and a vault that is a git repository.
 - Paseo 0.18.2 or newer.

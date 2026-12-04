@@ -20,6 +20,7 @@ export interface Note {
 
 export interface VaultIndex {
   root: string;
+  layout: VaultLayout;
   notes: Note[];
   byId: Map<string, Note>;
   /** lowercased name, alias, or title -> note id */
@@ -33,10 +34,29 @@ export interface VaultIndex {
   signature: string;
 }
 
+/** Folder names the vault declares in vault-manifest.json (obsidian-mind keys), with the defaults. */
+export interface VaultLayout {
+  memoryRoot: string;
+  inbox: string;
+}
+
+const SAFE_DIR = /^[\w.-]+$/;
+
+export function readLayout(root: string): VaultLayout {
+  let manifest: Record<string, unknown> = {};
+  try {
+    manifest = JSON.parse(readFileSync(join(root, "vault-manifest.json"), "utf8")) as Record<string, unknown>;
+  } catch {
+    /* no manifest: defaults */
+  }
+  const pick = (v: unknown, d: string) => (typeof v === "string" && SAFE_DIR.test(v) ? v : d);
+  return { memoryRoot: pick(manifest.memory_root, "memories"), inbox: pick(manifest.mcp_inbox, "inbox") };
+}
+
 /** Folders scanned and the kind of note each holds. Order matters for the first match. */
-const ROOTS: Array<{ dir: string; kind: NoteKind; recursive: boolean }> = [
-  { dir: "memories", kind: "memory", recursive: true },
-  { dir: "inbox", kind: "work", recursive: false },
+const rootsFor = (layout: VaultLayout): Array<{ dir: string; kind: NoteKind; recursive: boolean }> => [
+  { dir: layout.memoryRoot, kind: "memory", recursive: true },
+  { dir: layout.inbox, kind: "work", recursive: false },
   { dir: "work", kind: "work", recursive: true },
   { dir: "projects", kind: "work", recursive: true },
   { dir: "brain", kind: "brain", recursive: false },
@@ -140,7 +160,8 @@ function linkTarget(raw: string): string {
 
 export function buildIndex(root: string): VaultIndex {
   const files: Array<{ path: string; kind: NoteKind }> = [];
-  for (const r of ROOTS) {
+  const layout = readLayout(root);
+  for (const r of rootsFor(layout)) {
     const found: string[] = [];
     walk(join(root, r.dir), r.recursive, found);
     for (const p of found) files.push({ path: p, kind: r.kind });
@@ -236,6 +257,7 @@ export function buildIndex(root: string): VaultIndex {
 
   return {
     root,
+    layout,
     notes,
     byId,
     names,
@@ -258,7 +280,7 @@ export function flagsFor(index: VaultIndex, n: Note): NoteFlag[] {
     if (degree === 0 && !superseded) flags.push("orphan");
     if (n.projects.length === 0 && (n.scope === "project" || n.scope === "")) flags.push("no-project");
   }
-  if (n.kind === "work" && n.id.startsWith("inbox/")) flags.push("inbox");
+  if (n.kind === "work" && n.id.startsWith(index.layout.inbox + "/")) flags.push("inbox");
   return flags;
 }
 

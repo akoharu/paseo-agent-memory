@@ -184,6 +184,8 @@ export const registryRpc = defineRpc({
   name: "registry.get",
   input: z.object({}),
   output: z.object({
+    /** False when the vault's om uses folder names (stock obsidian-mind) and has no om-projects.json. */
+    supported: z.boolean(),
     path: z.string(),
     remotes: z.array(z.object({ remote: z.string(), project: z.string() })),
     /** Caller ids seen in the audit log that are not a registered project. */
@@ -321,4 +323,11 @@ export const syncJobToggleRpc = defineRpc({
   name: "sync.job-toggle",
   input: z.object({ label: z.string().min(3), enabled: z.boolean() }),
   output: z.object({ ok: z.boolean(), message: z.string() }),
+});
+
+export const sampleVaultRpc = defineRpc({
+  name: "setup.sample-vault",
+  input: z.object({}),
+  /** Absolute path of a fictional sample vault the plugin built in its data folder. */
+  output: z.object({ path: z.string() }),
 });

@@ -8,6 +8,7 @@ import { AgentSheet, type AgentRequest } from "./agent-sheet";
 import { GraphView } from "./graph-view";
 import { Button, Chip, errorText, Muted, projectColor, StatusDot } from "./kit";
 import { NoteSheet } from "./note-sheet";
+import { Onboarding } from "./onboarding";
 
 const FLAGS: Array<{ id: NoteFlag; label: string }> = [
   { id: "inferred", label: "Inferred" },
@@ -67,6 +68,9 @@ export function GraphScreen({ theme, layout, navigation }: PluginScreenProps) {
     return m;
   }, [nodes, flag, query, hits.data]);
 
+  if (graph.error && !graph.data && /No memory vault found/.test(errorText(graph.error))) {
+    return <Onboarding theme={theme} compact={layout.compact} problem={errorText(graph.error)} />;
+  }
   if (graph.error && !graph.data) {
     return (
       <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 12, backgroundColor: c.surface0 }}>

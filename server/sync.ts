@@ -202,7 +202,7 @@ export async function syncStatus(cfg: SyncConfig) {
   let problem: string | null = null;
   if (!supported) problem = "Scheduling uses launchd, which needs macOS.";
   else if (!cfg.label) problem = "No sync job is set. Pick a launchd label in settings.";
-  else if (!script) problem = "No sync script is set. Point the plugin to your script in Settings > Sync.";
+  else if (!script) problem = "Sync is not set up yet. Open Settings > Sync to back up the vault.";
   else if (!fileExists(script)) problem = "The sync script was not found.";
   return {
     supported,

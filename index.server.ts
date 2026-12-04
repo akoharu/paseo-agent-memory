@@ -1,5 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
+  sampleVaultRpc,
   githubCreateRepoRpc,
   githubReposRpc,
   githubStatusRpc,
@@ -25,11 +26,12 @@ import {
   type ProjectSummary,
 } from "./shared/contracts";
 import { memorySettings, type MemorySettings } from "./shared/settings";
-import { activityByDay, activityByProject, readAudit, readRegistry, registryPath, writeRegistry } from "./server/audit";
+import { activityByDay, activityByProject, readAudit, readRegistry, registryPath, registrySupported, writeRegistry } from "./server/audit";
 import { buildGraph, type Graph } from "./server/graph";
 import { callOm, OM_CALLER } from "./server/om";
 import { findVaults, isVault, resolveNode, resolveVault } from "./server/setup";
-import { createRepo, findGh, ghAccounts, listRepos, PLUGIN_LABEL, pluginLogPath, pluginScriptPath, testRepo, vaultCapabilities, writePluginScript } from "./server/plugin-sync";
+import { makeDemoVault } from "./server/demo-vault";
+import { createRepo, dataDir, findGh, ghAccounts, listRepos, PLUGIN_LABEL, pluginLogPath, pluginScriptPath, testRepo, vaultCapabilities, writePluginScript } from "./server/plugin-sync";
 import { findVaultJobs, jobLoaded, jobScript, parseRuns, setJobEnabled, runNow, saveSchedule, syncStatus, resolveLogPath, type SyncConfig } from "./server/sync";
 import { buildIndex, flagsFor, frontmatterAsText, searchNotes, type VaultIndex } from "./server/vault";
 import { cleanRemote, run, tildify } from "./server/util";
@@ -81,6 +83,22 @@ export default function contribute(server: PluginServerContext) {
     return { vault, label, scriptPath, logPath: s.logPath };
   }
 
+  /**
+   * Project ids om uses for this vault: the registry when the vault has one, else the projects
+   * notes name and the folder-name callers in the audit log (stock om identity).
+   */
+  function projectIds(vault: string, index: VaultIndex): string[] {
+    if (registrySupported(vault)) {
+      const ids = Object.values(readRegistry(vault).remotes);
+      if (ids.length) return [...new Set(ids)];
+    }
+    const ids = new Set<string>();
+    for (const n of index.notes) if (n.kind === "memory") for (const p of n.projects) ids.add(p);
+    const skip = new Set(["unknown", OM_CALLER, basename(vault), "sample-vault"]);
+    for (const r of readAudit(vault)) if (r.caller && !skip.has(r.caller)) ids.add(r.caller);
+    return [...ids].filter((p) => /^[\w.-]+$/.test(p));
+  }
+
   /** record_work files into projects/<id>/notes only when that folder exists; otherwise inbox/. */
   function missingProjectFolders(vault: string, projects: string[]): string[] {
     return [...new Set(projects)].filter((p) => !existsSync(join(vault, "projects", p)));
@@ -122,6 +140,12 @@ export default function contribute(server: PluginServerContext) {
   }
 
   // ---------- RPCs ----------
+
+  server.handle(sampleVaultRpc, async () => {
+    const path = join(dataDir(), "sample-vault");
+    makeDemoVault(path, { registry: false });
+    return { path };
+  });
 
   server.handle(setupRpc, async () => {
     const s = await current();
@@ -196,6 +220,7 @@ export default function contribute(server: PluginServerContext) {
     const callers = new Map<string, number>();
     for (const r of recent) callers.set(r.caller, (callers.get(r.caller) ?? 0) + 1);
     callers.delete(OM_CALLER);
+    callers.delete("sample-vault"); // agents started in the plugin's own sample vault
     known.add(basename(vault)); // maintenance agents run in the vault itself
     const unknownCallers = [...callers.entries()].filter(([k]) => !known.has(k));
 
@@ -239,7 +264,7 @@ export default function contribute(server: PluginServerContext) {
         action: orphan ? "link-orphans" : null,
         details: [],
       },
-      {
+      ...(registrySupported(vault) ? [{
         id: "identity",
         label: "Unmatched repos",
         count: unknownCallers.length,
@@ -250,8 +275,8 @@ export default function contribute(server: PluginServerContext) {
         flag: null,
         action: unknownCallers.length ? "fix-identity" : null,
         details: unknownCallers.map(([k, n]) => `${k} (${n} ${n === 1 ? "call" : "calls"})`),
-      },
-      routingCheck(vault, Object.values(registry.remotes), inbox),
+      } satisfies HealthCheck] : []),
+      routingCheck(vault, projectIds(vault, c.index), inbox),
       {
         id: "no-project",
         label: "Memories with no project",
@@ -388,13 +413,14 @@ export default function contribute(server: PluginServerContext) {
     for (const n of c.index.notes) for (const p of n.projects) known.add(p);
     const seen = new Map<string, { calls: number; last: Date }>();
     for (const r of readAudit(vault)) {
-      if (known.has(r.caller) || r.caller === OM_CALLER || r.caller === basename(vault)) continue;
+      if (known.has(r.caller) || r.caller === OM_CALLER || r.caller === basename(vault) || r.caller === "sample-vault") continue;
       const s = seen.get(r.caller) ?? { calls: 0, last: r.at };
       s.calls++;
       if (r.at > s.last) s.last = r.at;
       seen.set(r.caller, s);
     }
     return {
+      supported: registrySupported(vault),
       path: tildify(registryPath(vault)),
       remotes: Object.entries(remotes).map(([remote, project]) => ({ remote, project })),
       unknownCallers: [...seen.entries()]
@@ -406,6 +432,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(registrySaveRpc, async ({ remotes }) => {
     try {
       const vault = await vaultOrThrow();
+      if (!registrySupported(vault)) throw new Error("This vault's om uses folder names for projects, so it has no project list to edit.");
       const map: Record<string, string> = {};
       for (const r of remotes) map[r.remote.trim().replace(/\.git$/, "")] = r.project.trim();
       writeRegistry(vault, map);
@@ -418,7 +445,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(projectFoldersRpc, async () => {
     try {
       const vault = await vaultOrThrow();
-      const missing = missingProjectFolders(vault, Object.values(readRegistry(vault).remotes));
+      const missing = missingProjectFolders(vault, projectIds(vault, load(vault).index));
       for (const p of missing) {
         mkdirSync(join(vault, "projects", p, "notes"), { recursive: true });
       }
@@ -436,14 +463,14 @@ export default function contribute(server: PluginServerContext) {
     const vault = await vaultOrThrow();
     const c = load(vault, true);
     // A correction preview may have no text yet; show the shape of the prompt anyway.
-    const { title, prompt } = agentPrompt(task, c.index, [...new Set(Object.values(readRegistry(vault).remotes))], noteId, correction || "(your corrected fact)");
+    const { title, prompt } = agentPrompt(task, c.index, projectIds(vault, c.index), noteId, correction || "(your corrected fact)");
     return { title, prompt, cwd: tildify(vault) };
   });
 
   server.handle(agentStartRpc, async ({ task, noteId, correction, provider, modeId, thinkingOptionId }, { paseo }) => {
     const vault = await vaultOrThrow();
     const c = load(vault, true);
-    const { title, prompt } = agentPrompt(task, c.index, [...new Set(Object.values(readRegistry(vault).remotes))], noteId, correction);
+    const { title, prompt } = agentPrompt(task, c.index, projectIds(vault, c.index), noteId, correction);
     const resolved = await resolveProvider(paseo, provider || (await current()).agentProvider || "claude");
     const workspace = await paseo.workspaces.open(vault);
     const agent = await workspace.agents.create({

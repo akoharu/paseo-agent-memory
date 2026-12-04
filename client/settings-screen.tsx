@@ -172,6 +172,19 @@ export function ProjectSettings({ theme }: PluginSurfaceProps) {
   const c = theme.colors;
   if (registry.isLoading) return <ActivityIndicator color={c.foregroundMuted} />;
   if (!registry.data) return <Text style={{ color: c.statusDanger }}>{errorText(registry.error)}</Text>;
+  if (!registry.data.supported) {
+    return (
+      <View style={{ gap: 12 }}>
+        <Text style={{ color: c.foreground, fontSize: 14, fontWeight: "600" }}>Projects come from folder names</Text>
+        <Muted theme={theme} size={13}>
+          This vault's om finds the project of an agent from the name of its repo folder. That is how obsidian-mind works out of the box, so there is no project list to edit here.
+        </Muted>
+        <Muted theme={theme} size={13}>
+          If you use a patched om that reads an om-projects.json file at the vault root (it maps git remotes to project ids), create that file and this page lets you edit it.
+        </Muted>
+      </View>
+    );
+  }
   const changed = JSON.stringify(rows) !== JSON.stringify(registry.data.remotes);
   const invalid = rows.some((r) => (r.remote.trim() || r.project.trim()) && !/^[a-z0-9][a-z0-9._-]*$/.test(r.project.trim()));
   const input = (value: string, onChange: (v: string) => void, placeholder: string, label: string, flex: number) => (

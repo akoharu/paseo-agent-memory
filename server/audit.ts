@@ -1,4 +1,4 @@
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ActivityDay } from "../shared/contracts";
 import { lastDays, localDay } from "./util";
@@ -77,6 +77,19 @@ export function activityByProject(rows: AuditRow[], days: number): Map<string, n
 }
 
 // ---------- om-projects.json ----------
+
+/**
+ * om-projects.json (project id from the git remote) is a local om patch, not part of
+ * obsidian-mind. Stock om uses the repo folder name. Only offer the registry when this vault uses it.
+ */
+export function registrySupported(vault: string): boolean {
+  if (existsSync(registryPath(vault))) return true;
+  try {
+    return readFileSync(join(vault, ".claude", "scripts", "lib", "mcp-caller.ts"), "utf8").includes("om-projects.json");
+  } catch {
+    return false;
+  }
+}
 
 export function registryPath(vault: string): string {
   return join(vault, "om-projects.json");
