@@ -4,6 +4,7 @@ import {
   proposalsEditRpc,
   proposalsListRpc,
   proposalsSaveRpc,
+  proposalsSkipRpc,
   sampleVaultRpc,
   githubCreateRepoRpc,
   githubReposRpc,
@@ -35,7 +36,7 @@ import { buildGraph, type Graph } from "./server/graph";
 import { callOm, OM_CALLER, openOm } from "./server/om";
 import { findVaults, isVault, resolveNode, resolveVault } from "./server/setup";
 import { makeDemoVault } from "./server/demo-vault";
-import { archiveBatch, editItem, listBatches, newProposalsFile, proposalsDir, saveItems } from "./server/proposals";
+import { archiveBatch, editItem, listBatches, newProposalsFile, proposalsDir, saveItems, skipItems } from "./server/proposals";
 import { createRepo, dataDir, findGh, ghAccounts, listRepos, PLUGIN_LABEL, pluginLogPath, pluginScriptPath, testRepo, vaultCapabilities, writePluginScript } from "./server/plugin-sync";
 import { findVaultJobs, jobLoaded, jobScript, parseRuns, setJobEnabled, runNow, saveSchedule, syncStatus, resolveLogPath, type SyncConfig } from "./server/sync";
 import { buildIndex, flagsFor, frontmatterAsText, searchNotes, type VaultIndex } from "./server/vault";
@@ -152,6 +153,11 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(proposalsEditRpc, async ({ id, index, item }) => {
     editItem(id, index, item);
+    return { ok: true };
+  });
+
+  server.handle(proposalsSkipRpc, async ({ id, indexes, reason }) => {
+    skipItems(id, indexes, reason);
     return { ok: true };
   });
 

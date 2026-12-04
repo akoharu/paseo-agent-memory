@@ -4,7 +4,7 @@ import { Icon, Modal, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { type Proposal, proposalsArchiveRpc, proposalsEditRpc, proposalsListRpc, proposalsSaveRpc } from "../shared/contracts";
+import { type Proposal, proposalsArchiveRpc, proposalsEditRpc, proposalsListRpc, proposalsSaveRpc, proposalsSkipRpc } from "../shared/contracts";
 import { Button, errorText, Muted, relativeTime, StatusDot, type Theme } from "./kit";
 
 type Batch = RpcOutput<typeof proposalsListRpc>["batches"][number];
@@ -52,6 +52,15 @@ export function ProposalsSheet({ theme, open, onClose }: { theme: Theme; open: b
   const q = useProposals();
   const save = useRpc(proposalsSaveRpc);
   const archive = useRpc(proposalsArchiveRpc);
+  const skip = useRpc(proposalsSkipRpc);
+  const skipMutation = useMutation({
+    mutationFn: () => skip({ id: batch!.id, indexes: [...picked], reason: "Skipped in review." }),
+    onSuccess: async () => {
+      setPicked(new Set());
+      await queryClient.invalidateQueries({ queryKey: ["proposals"] });
+    },
+    onError: (e) => toast.error(errorText(e)),
+  });
   const batches = q.data?.batches ?? [];
   const [batchId, setBatchId] = useState<string | null>(null);
   const batch = batches.find((b) => b.id === batchId) ?? batches[0];
@@ -172,6 +181,7 @@ export function ProposalsSheet({ theme, open, onClose }: { theme: Theme; open: b
               </View>
               <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
                 {progress ? <Muted theme={theme}>{progress}</Muted> : null}
+                <Button theme={theme} variant="quiet" label={`Skip ${picked.size || ""}`.trim()} icon="X" disabled={picked.size === 0} busy={skipMutation.isPending} onPress={() => skipMutation.mutate()} />
                 <Button
                   theme={theme}
                   variant="primary"
@@ -204,7 +214,7 @@ const STATUS_TEXT: Record<Item["status"], string> = {
 function ItemRow({ theme, item, picked, onToggle, onEdit }: { theme: Theme; item: Item; picked: boolean; onToggle(): void; onEdit(): void }) {
   const c = theme.colors;
   const [open, setOpen] = useState(false);
-  const done = item.status === "saved" || item.status === "duplicate";
+  const done = item.status === "saved" || item.status === "duplicate" || item.status === "skipped";
   const tone = item.status === "saved" ? c.statusSuccess : item.status === "failed" ? c.statusDanger : item.status === "duplicate" ? c.foregroundMuted : c.accent;
   const reach = item.scope === "project" ? item.projects?.join(", ") || "no project" : item.scope === "platform" ? `platform: ${item.platforms?.join(", ") || "?"}` : "general";
   return (
@@ -265,11 +275,27 @@ function EditItem({ theme, batchId, item, onDone }: { theme: Theme; batchId: str
   const [projects, setProjects] = useState((item.projects ?? []).join(", "));
   const [scope, setScope] = useState<Proposal["scope"]>(item.scope);
   const [confidence, setConfidence] = useState<Proposal["confidence"]>(item.confidence);
+  const [generality, setGenerality] = useState(item.generality ?? "");
+  const [platforms, setPlatforms] = useState((item.platforms ?? []).join(", "));
   const mutation = useMutation({
     mutationFn: () => {
       const { index: _i, status: _s, message: _m, ...rest } = item;
       const list = projects.split(",").map((p) => p.trim()).filter(Boolean);
-      return edit({ id: batchId, index: item.index, item: { ...rest, title: title.trim(), body: body.trim(), scope, confidence, projects: scope === "project" ? list : undefined } });
+      const plats = platforms.split(",").map((p) => p.trim()).filter(Boolean);
+      return edit({
+        id: batchId,
+        index: item.index,
+        item: {
+          ...rest,
+          title: title.trim(),
+          body: body.trim(),
+          scope,
+          confidence,
+          projects: scope === "project" ? list : undefined,
+          platforms: scope === "platform" ? plats : undefined,
+          generality: scope === "general" && generality.trim() ? generality.trim() : undefined,
+        },
+      });
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["proposals"] });
@@ -294,6 +320,8 @@ function EditItem({ theme, batchId, item, onDone }: { theme: Theme; batchId: str
         {(["verified", "inferred", "unverified"] as const).map((v) => choice(v, confidence, setConfidence))}
       </View>
       {scope === "project" ? <TextInput value={projects} onChangeText={setProjects} placeholder="project ids, comma separated" placeholderTextColor={c.foregroundMuted} accessibilityLabel="Projects" style={[input, { height: 34 }]} /> : null}
+      {scope === "platform" ? <TextInput value={platforms} onChangeText={setPlatforms} placeholder="platforms, for example laravel, ios" placeholderTextColor={c.foregroundMuted} accessibilityLabel="Platforms" style={[input, { height: 34 }]} /> : null}
+      {scope === "general" ? <TextInput value={generality} onChangeText={setGenerality} placeholder="Why this helps any project (om asks for this)" placeholderTextColor={c.foregroundMuted} accessibilityLabel="Generality" style={[input, { height: 34 }]} /> : null}
       {body.trim().length < 40 ? <Text style={{ color: c.statusWarning, fontSize: 12 }}>om needs a body of at least 40 characters.</Text> : null}
       <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
         <Button theme={theme} variant="quiet" label="Cancel" onPress={onDone} />

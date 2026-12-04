@@ -13,6 +13,8 @@ save the lessons they found.
 - Nothing is picked by default; saving memory is always a deliberate choice.
 - Agents keep scratch files out of the vault.
 - One om session per save, about 2 seconds per memory, sent in chunks of five.
+- Skip proposals with a reason; om's warnings (for example a missing generality) show next to
+  saved items; the editor has platforms and generality fields; agents are asked for generality.
 
 
 ## 0.2.0 (beta)

@@ -378,6 +378,12 @@ export const proposalsEditRpc = defineRpc({
   output: z.object({ ok: z.boolean() }),
 });
 
+export const proposalsSkipRpc = defineRpc({
+  name: "proposals.skip",
+  input: z.object({ id: z.string(), indexes: z.array(z.number().int().min(0)).min(1).max(200), reason: z.string().max(300) }),
+  output: z.object({ ok: z.boolean() }),
+});
+
 export const proposalsArchiveRpc = defineRpc({
   name: "proposals.archive",
   input: z.object({ id: z.string() }),

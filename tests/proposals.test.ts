@@ -24,6 +24,7 @@ test("parse: good lines become items, bad and partial lines are counted, default
 
 test("om replies map to a status", () => {
   assert.equal(classifyOmReply("Recorded: memories/2026/12/x.md\nScope: general").status, "saved");
+  assert.match(classifyOmReply("Recorded: m.md\nScope: general\n\nWarnings:\n- scope is \"general\" but no generality was given.").message, /Warning: scope is "general"/);
   assert.equal(classifyOmReply("Not recorded: a near-identical memory already exists (91% similar).\n...").status, "duplicate");
   assert.equal(classifyOmReply("Refused:\n- body is 33 chars; a memory needs at least 40.").status, "failed");
   assert.match(classifyOmReply("Refused:\n- body is 33 chars").message, /body is 33 chars/);
@@ -65,4 +66,17 @@ test("edit: the user's version replaces the agent's text, then archive moves the
 
 test("ids from the client are checked", () => {
   assert.throws(() => archiveBatch("../../etc/passwd"), /Invalid batch id/);
+});
+
+test("skip: items get a reason and are never sent to om later", async () => {
+  const { skipItems } = await import("../server/proposals");
+  const path = newProposalsFile("process-inbox");
+  writeFileSync(path, [good("Keep"), good("Drop")].join("\n") + "\n");
+  const id = path.split("/").pop()!.replace(/\.jsonl$/, "");
+  skipItems(id, [1], "No evidence in the source record.");
+  const sent: string[] = [];
+  await saveItems(id, [0], async (a) => (sent.push(String(a.title)), "Recorded: x.md"));
+  const items = listBatches().find((b) => b.id === id)!.items;
+  assert.deepEqual(items.map((i) => [i.status, i.message]), [["saved", "Recorded: x.md"], ["skipped", "No evidence in the source record."]]);
+  assert.deepEqual(sent, ["Keep"]);
 });

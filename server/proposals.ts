@@ -127,7 +127,12 @@ export function editItem(id: string, index: number, item: ProposalItem): void {
 export function classifyOmReply(text: string): { status: ItemStatus; message: string } {
   const lines = text.trim().split("\n").filter((l) => l.trim());
   const first = lines[0] ?? "";
-  if (/^Recorded:/.test(first)) return { status: "saved", message: lines.slice(0, 3).join(" · ") };
+  if (/^Recorded:/.test(first)) {
+    // Keep om's warnings: they are advice on the saved memory (for example a missing generality).
+    const warnings = lines.slice(lines.findIndex((l) => /^Warnings:/.test(l)) + 1).filter((l) => /^- /.test(l));
+    const head = lines.slice(0, 2).join(" · ");
+    return { status: "saved", message: warnings.length && lines.some((l) => /^Warnings:/.test(l)) ? `${head} · Warning: ${warnings.map((w) => w.slice(2)).join(" ")}` : head };
+  }
   if (/^Not recorded: a near-identical memory already exists/.test(first)) return { status: "duplicate", message: lines.slice(0, 2).join(" ") };
   if (/^Refused/.test(first)) return { status: "failed", message: lines.slice(0, 4).join(" ") };
   return { status: "failed", message: first ? `Unexpected reply from om: ${first.slice(0, 200)}` : "om gave no reply." };
@@ -160,6 +165,18 @@ export async function saveItems(
     out.push({ index, ...result });
   }
   return out;
+}
+
+/** Mark proposals as not worth saving, with a short reason the review list shows. */
+export function skipItems(id: string, indexes: number[], reason: string): void {
+  const batch = batchOrThrow(id);
+  const state = readState(id);
+  for (const index of indexes) {
+    const item = batch.items.find((i) => i.index === index);
+    if (!item || item.status === "saved") continue;
+    state.items[String(index)] = { ...state.items[String(index)], status: "skipped", message: reason.trim() || "Skipped by the user." };
+  }
+  writeState(id, state);
 }
 
 /** Move a batch out of the review list. The files stay in proposals/done. */
