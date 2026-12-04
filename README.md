@@ -9,6 +9,7 @@
 A [Paseo](https://paseo.sh) plugin for the shared memory vault of your Claude Code and Codex agents,
 built on [obsidian-mind](https://github.com/breferrari/obsidian-mind) and its `om` MCP server.
 
+[![CI](https://github.com/akoharu/paseo-agent-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/akoharu/paseo-agent-memory/actions/workflows/ci.yml)
 ![Status beta](https://img.shields.io/badge/status-beta-d29922)
 ![Paseo 0.18.2+](https://img.shields.io/badge/Paseo-0.18.2%2B-2f81f7)
 ![macOS](https://img.shields.io/badge/schedule-macOS%20launchd-555)

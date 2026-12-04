@@ -11,7 +11,8 @@ Agent memory shows the shared memory of your coding agents inside Paseo. It work
 ## What you can do
 
 - Back up the vault to GitHub. The plugin installs its own sync script and macOS launchd job, so sync also runs when Paseo is closed. Pick a GitHub account from the gh CLI, a repository it can push to (or create a private one), the branch, the run times, and the steps of each run. No token is stored: the script asks gh for the token at run time. You can also keep your own sync script and only set its times.
-- Start a maintenance agent in the vault: file the inbox, check inferred facts, connect notes with no links, set missing projects, run a vault audit, or correct one memory with `/om-correct`. Agents change memories only through `om`.
+- Start a maintenance agent in the vault: file the inbox, check inferred facts, connect notes with no links, set missing projects, run a vault audit, or correct one memory with `/om-correct`. You pick the provider, model, thinking level, and mode, and you can read the prompt first.
+- Review proposed memories. `om` does not accept memory writes from a session inside the vault, so agents propose memories instead. You read, edit, pick, or skip each one, and the plugin saves the chosen ones through `om`, which still checks them and rejects near-duplicates.
 - Edit the project list (`om-projects.json`) that om uses to match a repo to a project, and create the `projects/<id>/` folders that om needs to file work records.
 - Get a Paseo notification when a sync run fails.
 
