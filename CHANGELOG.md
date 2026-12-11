@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- README: "Search on a new device". `om` now picks its search mode from the hardware (no
+  reranker without a GPU; `OM_SEARCH_MODE` overrides it), with the measured cost of each step
+  and the order of steps for a new device (park QMD, download models, one-time embed, then turn
+  search on).
+
 ## 0.3.0 (beta)
 
 Found in real use: om refuses `remember` from any session inside the vault ("the vault does

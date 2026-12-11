@@ -161,6 +161,54 @@ flowchart LR
 2. The plugin looks for your obsidian-mind vault (through your Claude Code `om` registration and the usual folders). Pick one it found, enter a path, or press **Try with a sample vault** to explore with fictional data first.
 3. For backups, open **Settings → Plugins → Agent memory → Sync**, pick a GitHub account from `gh`, a repository, and run times.
 
+## Search on a new device (read this before you install)
+
+`om` searches the vault with [QMD](https://github.com/tobi/qmd): keyword search (BM25), semantic
+search (vectors from a local embedding model), and a local reranker model. Agents call it at the
+start of almost every task, so its speed matters.
+
+**The reranker needs a GPU.** Measured on a server with 8 old CPU cores and no GPU
+(QMD 2.8.3, 0.6B models): keyword search 19 ms, keyword + semantic about 150 ms, the reranker
+53 s for 10 candidates and 191 s for 40, with 6 GB of memory. One `recall` took 258 s.
+
+The vault's `om` picks its search mode when it starts, from the hardware:
+
+| Mode | What runs | Picked when |
+| --- | --- | --- |
+| `hybrid` | keyword + semantic + reranker | a GPU is found (Apple Silicon Mac, Linux with `/dev/nvidia0` or `/dev/kfd`) |
+| `fast` | keyword + semantic, no reranker | no GPU is found |
+| `keyword` | keyword only, no model | only when you set it |
+
+So a new server needs no setting. To force a mode on one device, set `OM_SEARCH_MODE`
+(`auto`, `hybrid`, `fast` or `keyword`) where `om` is registered, for example
+`claude mcp add --scope user om -e OM_SEARCH_MODE=fast -- node <vault>/.claude/scripts/om-mcp.mjs`.
+Never put the mode in `vault-manifest.json`: that file goes to every device.
+
+Check it: `om` `health` prints a `Search mode:` line, for example
+`fast (keyword + semantic, no reranker) (auto: no GPU found)`. No such line means the vault's
+`om` does not have this change yet; it is a local patch in our vault (stock obsidian-mind always
+reranks), so on a CPU-only device keep QMD uninstalled until it has it.
+
+**Steps for a new device**, in this order:
+
+1. Clone the vault and register `om`. Do not install QMD yet: without QMD, `recall` still works,
+   and every `om` session would otherwise start its own model download.
+2. Install QMD (`npm install --no-save @tobilu/qmd@2.8.3` in `<vault>/.claude/scripts`), but
+   rename the folder `node_modules/@tobilu/qmd` to `qmd.off` so `om` does not see it yet.
+3. Download the models once (about 1.2 GB) into `~/.cache/qmd/models` and check their sha256.
+4. Build the index with the parked copy: `node .../qmd.off/dist/cli/qmd.js --index <qmd_index> update`,
+   then start `nice -n 19 node .../qmd.off/dist/cli/qmd.js --index <qmd_index> embed` in the
+   background. With no GPU this one-time run takes hours (about 3.5 h for 1,400 notes on 8 cores) and
+   keeps the CPU busy at the lowest priority. Nothing has to wait for it.
+5. Turn search on: link or rename `qmd.off` back to `qmd`. Search works at once: keyword search
+   covers every note, and semantic search covers the notes embedded so far.
+6. Run `om` `health` and one `recall` with a query from a new session. Expect the `Search mode`
+   line and an answer in under a second once the embed has finished (a few seconds while it runs).
+
+After the first run, only new or changed notes are embedded: about 5 to 10 seconds per note, in the
+background (after `remember`, and in each sync run). A full run happens again only on a new
+device, after the QMD cache (`~/.cache/qmd`) is deleted, or after the embedding model changes.
+
 ## Compatibility
 
 | | Status |
@@ -169,7 +217,7 @@ flowchart LR
 | **Vault** | obsidian-mind with the `om` MCP server. Folder names are read from `vault-manifest.json` (`memory_root`, `mcp_inbox`). |
 | **Projects** | Stock `om` names projects after the repo folder. If your `om` reads an `om-projects.json` registry (git remote → project id), the plugin finds it and adds the "Unmatched repos" check and a registry editor. |
 | **Sync and schedule** | macOS only (launchd). Push needs the GitHub CLI (`gh`) with a logged-in account. Reading the vault works on any OS. |
-| **Optional** | A `.scripts/migrate-legacy-memory.ts` importer in the vault (copies Claude Code native memories) and a QMD install for search refresh. Sync skips these steps when they are missing. |
+| **Optional** | A `.scripts/migrate-legacy-memory.ts` importer in the vault (copies Claude Code native memories) and a QMD install for search refresh. Sync skips these steps when they are missing. On a device without a GPU, read [Search on a new device](#search-on-a-new-device-read-this-before-you-install) first. |
 
 This is a **beta**. It is used every day on one real vault, and the core paths are covered by tests,
 but expect rough edges. Please open an issue with what you saw.
