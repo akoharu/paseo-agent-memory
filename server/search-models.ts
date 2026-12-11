@@ -15,10 +15,10 @@
  * "Search off" is the same park, by the user's choice (for a CPU-only device where a recall is slow).
  */
 import { spawn } from "node:child_process";
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { SLOW_RECALL_MS, type SearchModel, type SearchState, type SearchStatus } from "../shared/contracts";
+import { downloadBytes, SLOW_RECALL_MS, type SearchModel, type SearchState, type SearchStatus } from "../shared/contracts";
 import { MODEL_WORKER_SCRIPT } from "./model-worker";
 
 type Env = Record<string, string | undefined>;
@@ -176,15 +176,118 @@ export function searchModels(vault: string, env: Env = process.env, home = homed
   }
   const dir = modelCacheDir(env, home);
   const sizes = readJob(env, home)?.sizes ?? {};
+  const learned = readSizeCache(env, home).sizes;
   const make = (role: "embed" | "rerank", uri: string) => {
     const file = uri.startsWith("hf:") ? hfFileName(uri) : uri.split("/").pop()!;
     const path = uri.startsWith("hf:") ? join(dir, file) : uri;
-    return { role, uri, file, path, present: isGguf(path), sizeBytes: sizes[file] ?? 0 };
+    const present = isGguf(path);
+    // A file on disk has its real size; a missing one has the size the worker or a HEAD learned.
+    const sizeBytes = present ? fileSize(path) : sizes[file] || learned[uri] || 0;
+    return { role, uri, file, path, present, sizeBytes };
   };
   return [
     make("embed", cfg.embed || env.QMD_EMBED_MODEL || templateEmbed(vault) || QMD_DEFAULT_EMBED),
     make("rerank", cfg.rerank || env.QMD_RERANK_MODEL || QMD_DEFAULT_RERANK),
   ];
+}
+
+function fileSize(path: string): number {
+  try {
+    return statSync(path).size;
+  } catch {
+    return 0;
+  }
+}
+
+// ---------- model sizes before the first download ----------
+
+/**
+ * Sizes of models that are not on disk yet, learned with one HEAD per model and kept in the
+ * plugin data folder, so the Search section can say "Downloads 1.28 GB once" before the worker
+ * runs. Keyed by model URI. A failed HEAD (offline, Hugging Face down) is kept too, so the status
+ * call does not wait on the network again before SIZE_RETRY_MS.
+ */
+interface SizeCache {
+  sizes: Record<string, number>;
+  failed: Record<string, string>;
+}
+
+export const SIZE_RETRY_MS = 10 * 60_000;
+const SIZE_TIMEOUT_MS = 4_000;
+const sizesPath = (env: Env, home: string) => join(pluginDataDir(env, home), "search-sizes.json");
+
+function readSizeCache(env: Env, home: string): SizeCache {
+  try {
+    const c = JSON.parse(readFileSync(sizesPath(env, home), "utf8")) as Partial<SizeCache>;
+    return { sizes: c.sizes ?? {}, failed: c.failed ?? {} };
+  } catch {
+    return { sizes: {}, failed: {} };
+  }
+}
+
+/** The file size Hugging Face reports for an `hf:` model URI, from a HEAD without following the redirect. */
+export async function headModelSize(uri: string, endpoint: string, timeoutMs = SIZE_TIMEOUT_MS): Promise<number> {
+  const { repo, path } = hfParts(uri);
+  const url = `${endpoint.replace(/\/+$/, "")}/${repo}/resolve/main/${path.split("/").map(encodeURIComponent).join("/")}`;
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), timeoutMs);
+  let res: Response;
+  try {
+    res = await fetch(url, { method: "HEAD", redirect: "manual", signal: abort.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+  if (res.status >= 400) throw new Error(`Hugging Face answered ${res.status} for ${repo}/${path}`);
+  // On the redirect, Content-Length is the redirect body, not the file: only X-Linked-Size counts there.
+  const size = Number(res.headers.get("x-linked-size") || (res.status === 200 ? res.headers.get("content-length") : 0) || 0);
+  if (!(size > 0)) throw new Error(`Hugging Face sent no size for ${repo}/${path}`);
+  return size;
+}
+
+const learning = new Map<string, Promise<void>>();
+
+/**
+ * HEAD each missing `hf:` model whose size is not known yet, and save the sizes. Calls for the
+ * same data folder share one run. Never throws: a size that cannot be learned stays 0.
+ */
+export function learnModelSizes(vault: string, env: Env = process.env, home = homedir(), opts: { endpoint?: string; now?: number } = {}): Promise<void> {
+  const key = sizesPath(env, home);
+  const running = learning.get(key);
+  if (running) return running;
+  const run = (async () => {
+    const now = opts.now ?? Date.now();
+    const cache = readSizeCache(env, home);
+    const todo = searchModels(vault, env, home).filter((m) => {
+      if (m.present || m.sizeBytes > 0 || !m.uri.startsWith("hf:")) return false;
+      const failedAt = Date.parse(cache.failed[m.uri] ?? "");
+      return !(now - failedAt < SIZE_RETRY_MS);
+    });
+    if (!todo.length) return;
+    const endpoint = opts.endpoint ?? env.HF_ENDPOINT ?? "https://huggingface.co";
+    const results = await Promise.all(todo.map((m) => headModelSize(m.uri, endpoint).then((size) => ({ m, size }), () => ({ m, size: 0 }))));
+    for (const { m, size } of results) {
+      if (size > 0) {
+        cache.sizes[m.uri] = size;
+        delete cache.failed[m.uri];
+      } else cache.failed[m.uri] = new Date(now).toISOString();
+    }
+    try {
+      mkdirSync(pluginDataDir(env, home), { recursive: true, mode: 0o700 });
+      writeFileSync(key, JSON.stringify(cache, null, 2));
+    } catch {
+      /* sizes are only a hint */
+    }
+  })().finally(() => learning.delete(key));
+  learning.set(key, run);
+  return run;
+}
+
+/** searchStatus, but first learn the sizes of missing models so the hint can name the download size. */
+export async function searchStatusWithSizes(vault: string, env: Env = process.env, home = homedir(), gpu = detectGpu(), opts: { endpoint?: string; now?: number } = {}): Promise<SearchStatus> {
+  const first = searchStatus(vault, env, home, gpu);
+  if (first.state === "no-qmd" || first.state === "downloading" || first.models.every((m) => m.present || m.sizeBytes > 0)) return first;
+  await learnModelSizes(vault, env, home, opts);
+  return searchStatus(vault, env, home, gpu);
 }
 
 // ---------- device ----------
@@ -298,8 +401,10 @@ export function searchSummary(s: SearchStatus): string | null {
       const pct = all ? Math.min(100, Math.floor((done / all) * 100)) : 0;
       return `Search models: downloading ${pct}% (${mb(done)} of ${mb(all)}). Search is off until they are ready.`;
     }
-    case "needs-models":
-      return "Search models: missing. The first om search in each session downloads them and waits. Download them in Agent memory settings.";
+    case "needs-models": {
+      const size = downloadBytes(s);
+      return `Search models: missing${size ? ` (${mb(size)})` : ""}. The first om search in each session downloads them and waits. Download them in Agent memory settings.`;
+    }
     case "failed":
       return `Search models: the download failed (${s.error ?? "unknown error"}). Search is off.`;
     default:

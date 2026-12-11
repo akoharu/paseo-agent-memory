@@ -49,7 +49,7 @@ import { cleanRemote, run, tildify } from "./server/util";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { agentPrompt } from "./server/agents";
-import { searchModels, searchStatus, searchSummary, setSearch, startDownload, writeLastRecall } from "./server/search-models";
+import { searchModels, searchStatus, searchStatusWithSizes, searchSummary, setSearch, startDownload, writeLastRecall } from "./server/search-models";
 
 const DEFAULTS: MemorySettings = memorySettings.schema.parse({});
 
@@ -605,7 +605,7 @@ export default function contribute(server: PluginServerContext) {
     return path;
   }
 
-  server.handle(searchStatusRpc, async () => searchStatus(await vaultOrThrow()));
+  server.handle(searchStatusRpc, async () => searchStatusWithSizes(await vaultOrThrow()));
 
   server.handle(searchDownloadRpc, async () => {
     try {

@@ -2,7 +2,7 @@ import { type PluginSurfaceProps, useRpc } from "@getpaseo/plugin/client";
 import { SettingsCard, SettingsRow, SettingsSection, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ActivityIndicator, Text, View } from "react-native";
-import { type SearchStatus, searchDownloadRpc, searchStatusRpc, searchTimeRecallRpc, searchToggleRpc } from "../shared/contracts";
+import { downloadBytes, type SearchStatus, searchDownloadRpc, searchStatusRpc, searchTimeRecallRpc, searchToggleRpc } from "../shared/contracts";
 import { Button, errorText, relativeTime, StatusDot, tabular } from "./kit";
 
 type Theme = PluginSurfaceProps["theme"];
@@ -61,8 +61,8 @@ function stateRow(status: SearchStatus, c: Theme["colors"]): { title: string; hi
     case "no-qmd":
       return { title: "Search is not installed", hint: "This vault has no QMD. om finds notes by keyword only.", dot: c.foregroundMuted };
     case "needs-models": {
-      const total = modelsTotal(status);
-      const size = total > 0 ? formatBytes(total) : "the models";
+      const bytes = downloadBytes(status);
+      const size = bytes > 0 ? formatBytes(bytes) : "the models";
       return { title: "Search models are missing", hint: `om would download ${size} in every session and wait. Download them once here.`, dot: c.statusWarning };
     }
     case "downloading":
@@ -91,8 +91,8 @@ function firstLine(text: string | null): string {
 /** The one next action for the state, or null. */
 function switchAction(status: SearchStatus): { kind: "download" | "on" | "off"; label: string; button: string; hint: string } | null {
   const allPresent = status.models.length > 0 && status.models.every((m) => m.present);
-  const total = modelsTotal(status);
-  const size = total > 0 ? `${formatBytes(total)}` : "the models";
+  const bytes = downloadBytes(status);
+  const size = bytes > 0 ? formatBytes(bytes) : "the models";
   switch (status.state) {
     case "ready":
       return { kind: "off", label: "Search", button: "Turn search off", hint: "om finds notes by keyword only. Recall gets fast. Models stay on disk." };
