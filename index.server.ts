@@ -27,6 +27,11 @@ import {
   syncRunNowRpc,
   syncScheduleRpc,
   syncStatusRpc,
+  searchDownloadRpc,
+  searchStatusRpc,
+  searchTimeRecallRpc,
+  searchToggleRpc,
+  SLOW_RECALL_MS,
   type HealthCheck,
   type ProjectSummary,
 } from "./shared/contracts";
@@ -34,7 +39,7 @@ import { memorySettings, type MemorySettings } from "./shared/settings";
 import { activityByDay, activityByProject, readAudit, readRegistry, registryPath, registrySupported, writeRegistry } from "./server/audit";
 import { buildGraph, type Graph } from "./server/graph";
 import { callOm, OM_CALLER, openOm } from "./server/om";
-import { findVaults, isVault, resolveNode, resolveVault } from "./server/setup";
+import { findVaults, isVault, omRegistration, resolveNode, resolveVault } from "./server/setup";
 import { makeDemoVault } from "./server/demo-vault";
 import { archiveBatch, editItem, listBatches, newProposalsFile, proposalsDir, saveItems, skipItems } from "./server/proposals";
 import { createRepo, dataDir, findGh, ghAccounts, listRepos, PLUGIN_LABEL, pluginLogPath, pluginScriptPath, testRepo, vaultCapabilities, writePluginScript } from "./server/plugin-sync";
@@ -44,6 +49,7 @@ import { cleanRemote, run, tildify } from "./server/util";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { agentPrompt } from "./server/agents";
+import { searchModels, searchStatus, searchSummary, setSearch, startDownload, writeLastRecall } from "./server/search-models";
 
 const DEFAULTS: MemorySettings = memorySettings.schema.parse({});
 
@@ -108,6 +114,36 @@ export default function contribute(server: PluginServerContext) {
   /** record_work files into projects/<id>/notes only when that folder exists; otherwise inbox/. */
   function missingProjectFolders(vault: string, projects: string[]): string[] {
     return [...new Set(projects)].filter((p) => !existsSync(join(vault, "projects", p)));
+  }
+
+  /** One line on the main screen while search needs the user: models missing, downloading, failed, or slow. */
+  function searchCheck(vault: string): HealthCheck[] {
+    let st;
+    try {
+      st = searchStatus(vault);
+    } catch {
+      return [];
+    }
+    const line = searchSummary(st);
+    if (!line) return [];
+    const label =
+      st.state === "downloading"
+        ? (line.match(/downloading \d+%/)?.[0] ?? "downloading").replace(/^d/, "Search models d")
+        : st.state === "needs-models"
+          ? "Search models missing"
+          : st.state === "failed"
+            ? "Search model download failed"
+            : `Search is slow (recall ${((st.lastRecall?.ms ?? 0) / 1000).toFixed(0)} s)`;
+    return [{
+      id: "search",
+      label,
+      count: 1,
+      level: st.state === "downloading" ? "info" : st.state === "failed" ? "error" : "warn",
+      hint: line,
+      flag: null,
+      action: "open-general-settings",
+      details: st.state === "needs-models" ? ["open Settings to download"] : [],
+    }];
   }
 
   function routingCheck(vault: string, projects: string[], inbox: number): HealthCheck {
@@ -328,6 +364,7 @@ export default function contribute(server: PluginServerContext) {
         action: noProject ? "set-projects" : null,
         details: [],
       },
+      ...searchCheck(vault),
       {
         id: "refused",
         label: "Refused writes (30 days)",
@@ -424,7 +461,8 @@ export default function contribute(server: PluginServerContext) {
       const gh = await findGh();
       if (steps.push && (!gh || !account || !repo)) throw new Error("Pick a GitHub account and a repository first, or turn off Push.");
       const node = await resolveNode((await current()).nodePath);
-      await writePluginScript({ vault, node: node.path, gh, account, repo, branch, ...steps });
+      const embedModels = searchModels(vault).filter((m) => m.role === "embed").map((m) => m.path);
+      await writePluginScript({ vault, node: node.path, gh, account, repo, branch, ...steps, searchModels: embedModels });
       const message = await saveSchedule({ vault, label: PLUGIN_LABEL, scriptPath: pluginScriptPath(), logPath: pluginLogPath() }, enabled, times);
       const off: string[] = [];
       for (const label of disableJobs) {
@@ -544,9 +582,68 @@ export default function contribute(server: PluginServerContext) {
       const vault = await vaultOrThrow();
       const node = await resolveNode((await current()).nodePath);
       if (!node.path) return { ok: false, text: "Node 24 or newer was not found." };
-      return { ok: true, text: await callOm(vault, node.path, "health", {}) };
+      // Say what search is doing first, so a missing or downloading model reads as that, not as a hang.
+      const line = searchSummary(searchStatus(vault));
+      const report = await callOm(vault, node.path, "health", {});
+      return { ok: true, text: line ? `${line}\n\n${report}` : report };
     } catch (e) {
       return { ok: false, text: (e as Error).message };
+    }
+  });
+
+  // ---------- search models (QMD) ----------
+
+  /** The Node that runs om for agents, else the plugin's Node 24. The download worker needs only fetch (Node 18+). */
+  async function nodeForSearch(): Promise<string> {
+    const node = await resolveNode((await current()).nodePath);
+    let path = node.path || omRegistration()?.node || "";
+    if (!path) {
+      const r = await run("/bin/sh", ["-lc", "command -v node"]);
+      path = r.code === 0 ? r.stdout.trim() : "";
+    }
+    if (!path) throw new Error("No Node was found. Set the Node path in Agent memory settings.");
+    return path;
+  }
+
+  server.handle(searchStatusRpc, async () => searchStatus(await vaultOrThrow()));
+
+  server.handle(searchDownloadRpc, async () => {
+    try {
+      const vault = await vaultOrThrow();
+      startDownload(vault, await nodeForSearch());
+      return { ok: true, message: "Search is off while the models download. It turns on by itself when they are ready." };
+    } catch (e) {
+      return { ok: false, message: (e as Error).message };
+    }
+  });
+
+  server.handle(searchToggleRpc, async ({ on }) => {
+    try {
+      return { ok: true, message: setSearch(await vaultOrThrow(), on) };
+    } catch (e) {
+      return { ok: false, message: (e as Error).message };
+    }
+  });
+
+  server.handle(searchTimeRecallRpc, async () => {
+    try {
+      const vault = await vaultOrThrow();
+      if (searchStatus(vault).state !== "ready") throw new Error("Search must be on, with the models on disk, to time a recall.");
+      // One session: start om first, so the time is the recall, not om's start-up.
+      const om = await openOm(vault, await nodeForSearch());
+      try {
+        const t0 = Date.now();
+        await om.call("recall", { query: "search speed check", limit: 3 }, 300_000);
+        const ms = Date.now() - t0;
+        writeLastRecall(ms);
+        const slow = ms > SLOW_RECALL_MS;
+        const secs = (ms / 1000).toFixed(1);
+        return { ok: true, ms, slow, message: slow ? `One recall took ${secs} s. Turn search off to make recall fast.` : `One recall took ${secs} s.` };
+      } finally {
+        om.close();
+      }
+    } catch (e) {
+      return { ok: false, ms: 0, slow: false, message: (e as Error).message };
     }
   });
 

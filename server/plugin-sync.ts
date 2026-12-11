@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { hasQmd } from "./search-models";
 import { SYNC_SCRIPT } from "./sync-script";
 import { fileExists, run } from "./util";
 
@@ -136,6 +137,8 @@ export interface PluginSyncConfig {
   importClaude: boolean;
   refreshIndex: boolean;
   push: boolean;
+  /** Model files "qmd embed" needs. The sync skips the index refresh while one is missing. */
+  searchModels: string[];
 }
 
 /** Write the script and its env file. launchd setup is done by saveSchedule with the plugin label. */
@@ -155,6 +158,7 @@ export async function writePluginScript(cfg: PluginSyncConfig): Promise<void> {
     `DO_IMPORT=${cfg.importClaude ? 1 : 0}`,
     `DO_INDEX=${cfg.refreshIndex ? 1 : 0}`,
     `DO_PUSH=${cfg.push ? 1 : 0}`,
+    `SEARCH_MODELS=${q(cfg.searchModels.join(":"))}`,
     `IMPORT_MANIFEST=${q(pluginImportManifest())}`,
     `COMMIT_NAME=${q(name)}`,
     `COMMIT_EMAIL=${q(email)}`,
@@ -169,6 +173,6 @@ export async function writePluginScript(cfg: PluginSyncConfig): Promise<void> {
 export function vaultCapabilities(vault: string) {
   return {
     canImport: fileExists(join(vault, ".scripts", "migrate-legacy-memory.ts")),
-    canIndex: fileExists(join(vault, ".claude", "scripts", "node_modules", "@tobilu", "qmd", "dist", "cli", "qmd.js")),
+    canIndex: hasQmd(vault),
   };
 }
