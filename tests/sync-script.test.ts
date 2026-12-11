@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { SYNC_SCRIPT } from "../server/sync-script";
@@ -76,4 +76,62 @@ test("sync script: push on without a repo fails with a clear message", () => {
   const r = s.run();
   assert.equal(r.status, 1);
   assert.match(r.stdout, /FAILED: no GitHub repo chosen/);
+});
+
+/**
+ * Search index step. A fake "node" stands in for both the memory importer (it reports one
+ * imported note, so the index step runs) and qmd (it records its arguments).
+ */
+function indexSetup(models: string) {
+  const s = setup();
+  const dir = join(s.bin, "..");
+  write(s.vault, "vault-manifest.json", JSON.stringify({ qmd_index: "t" }));
+  write(s.vault, ".scripts/migrate-legacy-memory.ts", "// importer\n");
+  write(s.vault, ".claude/scripts/node_modules/@tobilu/qmd/dist/cli/qmd.js", "// qmd\n");
+  const calls = join(dir, "qmd-calls.txt");
+  const fakeNode = join(dir, "fake-node");
+  writeFileSync(
+    fakeNode,
+    [
+      "#!/bin/bash",
+      'case "$*" in',
+      `  *migrate-legacy-memory*) m=""; while [ $# -gt 0 ]; do [ "$1" = --manifest ] && m="$2"; shift; done; echo '{"counts":{"claude":{"imported":1,"updated":0}},"entries":[]}' > "$m" ;;`,
+      `  *qmd.js*) echo "$*" >> '${calls}' ;;`,
+      "esac",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  const env = readFileSync(join(s.bin, "sync.env"), "utf8").replace("NODE=/nonexistent", `NODE='${fakeNode}'`);
+  writeFileSync(join(s.bin, "sync.env"), env + `\nSEARCH_MODELS='${models}'\n`);
+  const qmdCalls = () => (existsSync(calls) ? readFileSync(calls, "utf8") : "");
+  return { ...s, dir, qmdCalls };
+}
+
+test("sync script: no index refresh while a search model is missing (qmd embed would download it)", () => {
+  const s = indexSetup("/nonexistent/hf_Qwen_Qwen3-Embedding-0.6B-Q8_0.gguf");
+  const r = s.run();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /search index refresh skipped: search models are not downloaded \(hf_Qwen_Qwen3-Embedding-0\.6B-Q8_0\.gguf\)/);
+  assert.equal(s.qmdCalls(), "", "qmd was not started");
+});
+
+test("sync script: no index refresh while search is off (QMD parked)", () => {
+  const s = indexSetup("");
+  const scope = join(s.vault, ".claude/scripts/node_modules/@tobilu");
+  renameSync(join(scope, "qmd"), join(scope, "qmd.off"));
+  const r = s.run();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /search index refresh skipped: search is off/);
+  assert.equal(s.qmdCalls(), "");
+});
+
+test("sync script: refreshes the index when the models are on disk", () => {
+  const s0 = tempDir();
+  const model = join(s0, "hf_model.gguf");
+  writeFileSync(model, "GGUF");
+  const s = indexSetup(model);
+  const r = s.run();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /search index refreshed/);
+  assert.match(s.qmdCalls(), /--index t update\n.*--index t embed/);
 });

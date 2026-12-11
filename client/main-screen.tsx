@@ -307,14 +307,16 @@ export function MainScreen({ theme, layout, navigation, params }: PluginScreenPr
             <Pressable
               key={x.id}
               accessibilityRole="button"
-              disabled={!x.flag}
-              onPress={() => x.flag && setFlag(flag === x.flag ? null : x.flag)}
+              accessibilityLabel={x.flag === null ? x.label : `${x.label}: ${x.count}`}
+              disabled={!x.flag && x.action !== "open-general-settings"}
+              onPress={() => {
+                if (x.action === "open-general-settings") host.openSettings("general");
+                else if (x.flag) setFlag(flag === x.flag ? null : x.flag);
+              }}
               style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1, maxWidth: "100%" }}
             >
               <StatusDot color={levelColor(theme, x.level)} />
-              <Text style={[{ color: c.foreground, fontSize: 12 }, tabular]}>
-                {x.label}: {x.count}
-              </Text>
+              <Text style={[{ color: c.foreground, fontSize: 12 }, tabular]}>{x.flag === null ? x.label : `${x.label}: ${x.count}`}</Text>
               {x.details[0] ? (
                 <View style={{ flexShrink: 1 }}>
                   <Muted theme={theme} lines={1}>
@@ -451,6 +453,7 @@ const ACTION_LABEL: Record<string, string> = {
   "review-inferred": "Check with an agent",
   "link-orphans": "Connect with an agent",
   "set-projects": "Fix with an agent",
+  "open-general-settings": "Open settings",
 };
 
 const FLAG_LABEL: Record<string, string> = {

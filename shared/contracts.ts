@@ -88,7 +88,7 @@ export const HealthCheck = z.object({
   flag: NoteFlag.nullable(),
   /** Action the client can offer. */
   action: z
-    .enum(["process-inbox", "review-inferred", "link-orphans", "fix-identity", "set-projects", "create-project-folders", "run-sync", "open-settings"])
+    .enum(["process-inbox", "review-inferred", "link-orphans", "fix-identity", "set-projects", "create-project-folders", "run-sync", "open-settings", "open-general-settings"])
     .nullable(),
   /** Extra detail lines, such as unknown project ids. */
   details: z.array(z.string()),
@@ -388,4 +388,82 @@ export const proposalsArchiveRpc = defineRpc({
   name: "proposals.archive",
   input: z.object({ id: z.string() }),
   output: z.object({ ok: z.boolean() }),
+});
+
+// ---------- Search (qmd models) ----------
+
+/**
+ * What om search does on this device.
+ * - no-qmd: the vault has no QMD package; om finds notes by keyword only.
+ * - needs-models: QMD is on but a model file is missing, so every om session would download it and wait.
+ * - downloading: QMD is parked while the plugin's one download process fetches the models.
+ * - failed: QMD is parked and the last download failed.
+ * - ready: QMD is on and both models are on disk.
+ * - off: the user turned search off (QMD parked). Models stay on disk.
+ */
+export const SearchState = z.enum(["no-qmd", "needs-models", "downloading", "failed", "ready", "off"]);
+export type SearchState = z.infer<typeof SearchState>;
+
+export const SearchModel = z.object({
+  role: z.enum(["embed", "rerank"]),
+  uri: z.string(),
+  /** File name in the qmd model folder. */
+  file: z.string(),
+  present: z.boolean(),
+  /** Expected size in bytes; 0 when not known yet. */
+  sizeBytes: z.number(),
+});
+export type SearchModel = z.infer<typeof SearchModel>;
+
+export const SearchStatus = z.object({
+  state: SearchState,
+  /** QMD can be seen by om right now. */
+  qmdOn: z.boolean(),
+  models: z.array(SearchModel),
+  progress: z
+    .object({
+      /** 0-based index into models of the file being fetched. */
+      index: z.number(),
+      doneBytes: z.number(),
+      totalBytes: z.number(),
+      /** "download" or "verify" (sha256 check). */
+      phase: z.enum(["download", "verify"]),
+      startedAt: z.string(),
+    })
+    .nullable(),
+  error: z.string().nullable(),
+  gpu: z.object({ found: z.boolean(), reason: z.string() }),
+  lastRecall: z.object({ ms: z.number(), at: z.string() }).nullable(),
+  /** The last timed recall took longer than SLOW_RECALL_MS. */
+  slow: z.boolean(),
+});
+export type SearchStatus = z.infer<typeof SearchStatus>;
+
+export const SLOW_RECALL_MS = 10_000;
+
+export const searchStatusRpc = defineRpc({
+  name: "search.status",
+  input: z.object({}),
+  output: SearchStatus,
+});
+
+/** Park QMD, download the missing models in one background process, then turn QMD on again. */
+export const searchDownloadRpc = defineRpc({
+  name: "search.download",
+  input: z.object({}),
+  output: z.object({ ok: z.boolean(), message: z.string() }),
+});
+
+/** Turn search on (QMD visible to om) or off (QMD parked). On needs the models on disk. */
+export const searchToggleRpc = defineRpc({
+  name: "search.toggle",
+  input: z.object({ on: z.boolean() }),
+  output: z.object({ ok: z.boolean(), message: z.string() }),
+});
+
+/** Time one om recall with a query. Only when search is on and the models are on disk. */
+export const searchTimeRecallRpc = defineRpc({
+  name: "search.time-recall",
+  input: z.object({}),
+  output: z.object({ ok: z.boolean(), ms: z.number(), slow: z.boolean(), message: z.string() }),
 });

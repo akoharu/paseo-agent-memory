@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Search setup: Settings > General > Search downloads the two QMD models (embedding and
+  reranker) once, in one background process with progress and a sha256 check, while QMD is
+  parked so `om` sessions do not each start their own download. QMD turns on when the models
+  are ready. The section also turns search off or on, shows if the device has a GPU, and times
+  one recall. Health shows "Search models: downloading N%" instead of a hang, and plugin sync
+  skips the index refresh while the models are missing or search is off.
+
 - README: "Search on a new device". `om` now picks its search mode from the hardware (no
   reranker without a GPU; `OM_SEARCH_MODE` overrides it), with the measured cost of each step
   and the order of steps for a new device (park QMD, download models, one-time embed, then turn

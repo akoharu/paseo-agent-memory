@@ -65,8 +65,16 @@ PY
 fi
 
 # 2. Keep om search current for notes written outside om.
+#    Skipped while search is off (QMD parked as qmd.off) or a model file is missing:
+#    "qmd embed" would download the model inside this run and hold the lock for many minutes.
 QMD="$VAULT/.claude/scripts/node_modules/@tobilu/qmd/dist/cli/qmd.js"
-if [ "$DO_INDEX" = 1 ] && [ "$wrote_notes" = 1 ] && [ -f "$QMD" ] && [ -x "$NODE" ]; then
+models_missing=""
+while IFS= read -r m; do [ -z "$m" ] || [ -f "$m" ] || models_missing="$m"; done <<< "$(printf '%s' "${"${"}SEARCH_MODELS:-}" | tr ':' '\n')"
+if [ "$DO_INDEX" = 1 ] && [ "$wrote_notes" = 1 ] && [ ! -f "$QMD" ] && [ -f "$VAULT/.claude/scripts/node_modules/@tobilu/qmd.off/dist/cli/qmd.js" ]; then
+	log "search index refresh skipped: search is off"
+elif [ "$DO_INDEX" = 1 ] && [ "$wrote_notes" = 1 ] && [ -f "$QMD" ] && [ -n "$models_missing" ]; then
+	log "search index refresh skipped: search models are not downloaded ($(basename "$models_missing"))"
+elif [ "$DO_INDEX" = 1 ] && [ "$wrote_notes" = 1 ] && [ -f "$QMD" ] && [ -x "$NODE" ]; then
 	INDEX="$(/usr/bin/python3 -c 'import json;print(json.load(open("vault-manifest.json")).get("qmd_index",""))' 2>/dev/null)"
 	if [ -n "$INDEX" ]; then
 		"$NODE" "$QMD" --index "$INDEX" update >/dev/null 2>&1 && "$NODE" "$QMD" --index "$INDEX" embed >/dev/null 2>&1 \

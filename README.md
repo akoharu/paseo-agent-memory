@@ -189,20 +189,37 @@ Check it: `om` `health` prints a `Search mode:` line, for example
 `om` does not have this change yet; it is a local patch in our vault (stock obsidian-mind always
 reranks), so on a CPU-only device keep QMD uninstalled until it has it.
 
+**The plugin does the model step for you.** Settings > Agent memory > General > Search shows
+what search does on this device and offers one action:
+
+| Search state | What it means | Action |
+| --- | --- | --- |
+| Search models are missing | QMD is on, but a model file is not on disk. Every `om` session would start its own 1.3 GB download and wait. | **Download models** |
+| Downloading search models | QMD is parked (`qmd.off`), so `om` answers by keyword. One background process fetches the embedding and reranker models, shows progress, and checks each file's sha256 against Hugging Face. | none: search turns on by itself |
+| Download failed | The error, for example a sha256 that does not match. QMD stays parked. | **Retry download** |
+| Search is on | Both models are on disk. On a device without a GPU, **Time one recall** shows how long a recall takes. | **Turn search off** |
+| Search is slow on this device | The last timed recall took more than 10 s. | **Turn search off** |
+| Search is off | QMD is parked by your choice. Models stay on disk. | **Turn search on** |
+
+"Park" renames `node_modules/@tobilu/qmd` to `qmd.off` once; after that, search on is a symlink
+`qmd -> qmd.off` and search off removes the link. A running qmd process keeps its real path, so
+turning search off does not break `om` sessions that are open. While the models are missing or
+search is off, plugin sync skips the index refresh (the log says why), because `qmd embed` would
+download the model inside the sync run. `Check om` puts a "Search models: ..." line on top of
+the report, so a download in progress reads as that and not as a hang.
+
 **Steps for a new device**, in this order:
 
-1. Clone the vault and register `om`. Do not install QMD yet: without QMD, `recall` still works,
-   and every `om` session would otherwise start its own model download.
-2. Install QMD (`npm install --no-save @tobilu/qmd@2.8.3` in `<vault>/.claude/scripts`), but
-   rename the folder `node_modules/@tobilu/qmd` to `qmd.off` so `om` does not see it yet.
-3. Download the models once (about 1.2 GB) into `~/.cache/qmd/models` and check their sha256.
-4. Build the index with the parked copy: `node .../qmd.off/dist/cli/qmd.js --index <qmd_index> update`,
-   then start `nice -n 19 node .../qmd.off/dist/cli/qmd.js --index <qmd_index> embed` in the
-   background. With no GPU this one-time run takes hours (about 3.5 h for 1,400 notes on 8 cores) and
-   keeps the CPU busy at the lowest priority. Nothing has to wait for it.
-5. Turn search on: link or rename `qmd.off` back to `qmd`. Search works at once: keyword search
-   covers every note, and semantic search covers the notes embedded so far.
-6. Run `om` `health` and one `recall` with a query from a new session. Expect the `Search mode`
+1. Clone the vault and register `om`. Install QMD (`npm install --no-save @tobilu/qmd@2.8.3` in
+   `<vault>/.claude/scripts`).
+2. In the plugin, press **Download models** before you start agents (about 1.3 GB into
+   `~/.cache/qmd/models`). Search turns on when both files pass the sha256 check.
+3. Build the index once: `nice -n 19 node .../qmd/dist/cli/qmd.js --index <qmd_index> embed` in
+   the background. With no GPU this one-time run takes hours (about 3.5 h for 1,400 notes on
+   8 cores) and keeps the CPU busy at the lowest priority. Nothing has to wait for it: keyword
+   search covers every note, and semantic search covers the notes embedded so far.
+4. On a device without a GPU, press **Time one recall**. If it is slow, press **Turn search off**.
+5. Run `om` `health` and one `recall` with a query from a new session. Expect the `Search mode`
    line and an answer in under a second once the embed has finished (a few seconds while it runs).
 
 After the first run, only new or changed notes are embedded: about 5 to 10 seconds per note, in the

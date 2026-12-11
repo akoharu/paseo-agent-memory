@@ -6,6 +6,7 @@ import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { omHealthRpc, registryRpc, registrySaveRpc, setupRpc } from "../shared/contracts";
 import { type MemorySettings, memorySettings } from "../shared/settings";
 import { Button, errorText, Muted, relativeTime, StatusDot, tabular } from "./kit";
+import { SearchSettings } from "./search-settings";
 
 // ---------- General ----------
 
@@ -70,6 +71,8 @@ export function GeneralSettings({ theme }: PluginSurfaceProps) {
           ) : null}
         </SettingsCard>
       </SettingsSection>
+
+      {setup.data && !setup.data.vaultOk ? null : <SearchSettings theme={theme} />}
 
       <SettingsSection title="Maintenance agents">
         <SettingsCard>
