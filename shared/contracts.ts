@@ -441,6 +441,13 @@ export type SearchStatus = z.infer<typeof SearchStatus>;
 
 export const SLOW_RECALL_MS = 10_000;
 
+/** Bytes still to download: the sizes of the models not on disk, or 0 when one of them is not known. */
+export function downloadBytes(s: Pick<SearchStatus, "models">): number {
+  const missing = s.models.filter((m) => !m.present);
+  if (!missing.length || missing.some((m) => m.sizeBytes <= 0)) return 0;
+  return missing.reduce((n, m) => n + m.sizeBytes, 0);
+}
+
 export const searchStatusRpc = defineRpc({
   name: "search.status",
   input: z.object({}),

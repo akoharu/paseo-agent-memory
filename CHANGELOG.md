@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Search: before the first download the Search section names the size ("Downloads 1.28 GB
+  once"). `search.status` learns it with one HEAD per missing model (Hugging Face's
+  `X-Linked-Size`) and keeps it in `search-sizes.json` in the plugin data folder. If Hugging Face
+  cannot be reached, the hint says "the models" and it asks again after 10 minutes.
+
 - Search setup: Settings > General > Search downloads the two QMD models (embedding and
   reranker) once, in one background process with progress and a sha256 check, while QMD is
   parked so `om` sessions do not each start their own download. QMD turns on when the models
