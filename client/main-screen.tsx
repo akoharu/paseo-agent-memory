@@ -434,6 +434,7 @@ export function MainScreen({ theme, layout, navigation, params }: PluginScreenPr
               theme={theme}
               initialTimes={sync.data.times}
               initialEnabled={sync.data.loaded}
+              scheduler={sync.data.scheduler}
               disabledReason={sync.data.problem}
               onSaved={() => setScheduleOpen(false)}
             />

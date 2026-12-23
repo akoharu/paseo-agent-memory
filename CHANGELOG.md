@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Sync with more than one device: Settings > Sync has a new step "Other devices". The main device
+  merges the branches of the other devices and pushes the main branch. A second device pushes only
+  its own branch and merges the main branch. Saving sets a git pre-push guard (each device can push
+  only its own branch; hooks you already had still run) and the vault's merge driver for memory
+  notes, when the vault has `.scripts/merge-memory.py`. A merge conflict fails the run and names the
+  file. The device still pushes its own commits, and nothing stays half merged.
+
+- Scheduling on Linux: the run times go into a marked block in your crontab. Other crontab lines
+  stay as they are. "Older sync jobs" now also finds cron lines, and scripts outside the vault that
+  run git on it.
+
+- The secret check before a commit also stops GitHub OAuth tokens (`gho_`).
+
 - Search: before the first download the Search section names the size ("Downloads 1.28 GB
   once"). `search.status` learns it with one HEAD per missing model (Hugging Face's
   `X-Linked-Size`) and keeps it in `search-sizes.json` in the plugin data folder. If Hugging Face

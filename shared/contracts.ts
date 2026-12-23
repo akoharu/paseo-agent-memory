@@ -1,5 +1,6 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
+import { SyncDevices } from "./devices";
 
 // ---------- Notes and graph ----------
 
@@ -138,11 +139,16 @@ export const SyncRun = z.object({
 });
 export type SyncRun = z.infer<typeof SyncRun>;
 
+/** What starts the sync on this device. */
+export const Scheduler = z.enum(["launchd", "cron", "none"]);
+export type Scheduler = z.infer<typeof Scheduler>;
+
 export const syncStatusRpc = defineRpc({
   name: "sync.status",
   input: z.object({}),
   output: z.object({
-    supported: z.boolean(), // launchd exists (macOS)
+    supported: z.boolean(), // launchd (macOS) or cron (Linux) exists
+    scheduler: Scheduler,
     label: z.string(),
     plistPath: z.string(),
     installed: z.boolean(),
@@ -279,8 +285,13 @@ export const githubStatusRpc = defineRpc({
     canIndex: z.boolean(),
     pluginLabel: z.string(),
     pluginInstalled: z.boolean(),
-    /** Other launchd jobs that also run a script in the vault (for example a sync script you wrote before). */
-    otherJobs: z.array(z.object({ label: z.string(), loaded: z.boolean() })),
+    /** Other launchd jobs or cron lines that also sync the vault (for example a script you wrote before). */
+    otherJobs: z.array(z.object({ label: z.string(), name: z.string(), loaded: z.boolean() })),
+    scheduler: Scheduler,
+    guardOn: z.boolean(),
+    canMergeDriver: z.boolean(),
+    mergeDriverOn: z.boolean(),
+    suggestedBranch: z.string(),
   }),
 });
 
@@ -301,7 +312,7 @@ export const githubCreateRepoRpc = defineRpc({
 export const githubTestRpc = defineRpc({
   name: "github.test",
   input: z.object({ account: z.string().min(1), repo: z.string().min(3), branch: z.string() }),
-  output: z.object({ ok: z.boolean(), message: z.string() }),
+  output: z.object({ ok: z.boolean(), message: z.string(), branches: z.array(z.string()) }),
 });
 
 export const syncApplyRpc = defineRpc({
@@ -313,7 +324,9 @@ export const syncApplyRpc = defineRpc({
     steps: z.object({ importClaude: z.boolean(), refreshIndex: z.boolean(), push: z.boolean() }),
     times: z.array(SyncTime).max(24),
     enabled: z.boolean(),
-    /** Turn off these other launchd jobs, so the vault does not sync twice. */
+    devices: SyncDevices,
+    embedPreload: z.string(),
+    /** Turn off these other jobs, so the vault does not sync twice. */
     disableJobs: z.array(z.string()),
   }),
   output: z.object({ ok: z.boolean(), message: z.string() }),

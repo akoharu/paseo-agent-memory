@@ -14,14 +14,15 @@ import {
   syncStatusRpc,
   type SyncTime,
 } from "../shared/contracts";
+import { branchProblem, sharedDirsProblem, type SyncDevices } from "../shared/devices";
 import { type MemorySettings, memorySettings } from "../shared/settings";
 import { Button, Chip, errorText, Muted, relativeTime, StatusDot, tabular, type Theme } from "./kit";
-import { ScheduleEditor, sortTimes, TimesPicker } from "./schedule-editor";
+import { ScheduleEditor, scheduleHint, sortTimes, TimesPicker } from "./schedule-editor";
 import { DraftSave, RunRow } from "./settings-screen";
 
 /**
  * Settings > Sync. Two modes:
- * - Plugin sync: the plugin writes its own script and launchd job, and pushes to a GitHub repo
+ * - Plugin sync: the plugin writes its own script and its launchd job or crontab block, and pushes to a GitHub repo
  *   with a gh account you pick. Runs while Paseo is closed.
  * - Your own script: a launchd job that runs a script you wrote. You point the plugin to it.
  */
@@ -64,7 +65,7 @@ export function SyncSettings({ theme }: PluginSurfaceProps) {
             theme={theme}
             selected={mode === "external"}
             title="Your own script"
-            text="Run a sync script you wrote yourself. Point the plugin to the script; the plugin sets its launchd job and run times."
+            text="Run a sync script you wrote yourself. Point the plugin to the script; the plugin sets its job and run times."
             onPress={() => setMode("external")}
           />
         </View>
@@ -92,7 +93,7 @@ export function SyncSettings({ theme }: PluginSurfaceProps) {
               />
               <DraftSave
                 theme={theme}
-                label="launchd label"
+                label="Job label"
                 initial={values.sync.launchdLabel}
                 placeholder={s.label || "sh.paseo.agent-memory.custom-sync"}
                 hint={s.installed ? `Job ${s.label} exists${s.loaded ? " and is on" : " but is off"}.` : `No job yet. Saving the schedule creates ${s.label}.`}
@@ -102,7 +103,7 @@ export function SyncSettings({ theme }: PluginSurfaceProps) {
                 theme={theme}
                 label="Log file (optional)"
                 initial={values.sync.logPath}
-                placeholder={s.logPath || "Read from the launchd job"}
+                placeholder={s.logPath || "Read from the job"}
                 hint="Where your script's output goes. The plugin reads it for the run history. Lines like '<ISO time> committed 3 files' and 'FAILED: ...' show best."
                 onSave={(v) => void saveAndRefresh({ ...values, sync: { ...values.sync, mode: "external", logPath: v.trim() } })}
               />
@@ -110,7 +111,7 @@ export function SyncSettings({ theme }: PluginSurfaceProps) {
           </SettingsSection>
           <SettingsSection title="Schedule">
             <View style={{ padding: 16, borderRadius: 12, backgroundColor: c.surface1, borderWidth: 1, borderColor: c.border }}>
-              <ScheduleEditor key={`${s.label}|${s.scriptPath}`} theme={theme} initialTimes={s.times} initialEnabled={s.loaded} disabledReason={s.problem} />
+              <ScheduleEditor key={`${s.label}|${s.scriptPath}`} theme={theme} initialTimes={s.times} initialEnabled={s.loaded} scheduler={s.scheduler} disabledReason={s.problem} />
             </View>
           </SettingsSection>
         </>
@@ -193,13 +194,19 @@ function PluginSyncForm({
   const [repo, setRepo] = useState(values.sync.github.repo);
   const [branch, setBranch] = useState(values.sync.github.branch);
   const [steps, setSteps] = useState(values.sync.steps);
+  const [devices, setDevices] = useState<SyncDevices>(values.sync.devices);
+  const [embedPreload, setEmbedPreload] = useState(values.sync.embedPreload);
   const [times, setTimes] = useState<SyncTime[]>(sortTimes(initialTimes));
   const [enabled, setEnabled] = useState(true);
   const [filter, setFilter] = useState("");
   const [showAll, setShowAll] = useState(false);
   const [newRepo, setNewRepo] = useState("agent-memory-vault");
   const [turnOff, setTurnOff] = useState<Record<string, boolean>>({});
-  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [testResult, setTestResult] = useState<{ ok: boolean; message: string; branches: string[] } | null>(null);
+
+  const shared = devices.role !== "single";
+  // Devices share memories through GitHub, so push cannot be off for them.
+  const stepsToSave = shared ? { ...steps, push: true } : steps;
 
   // Defaults once the status loads: the active gh account and the vault's current branch.
   useEffect(() => {
@@ -235,12 +242,12 @@ function PluginSyncForm({
     },
     onError: (e) => toast.error(errorText(e)),
   });
-  const test = useMutation({ mutationFn: () => testRepo({ account, repo, branch }), onSuccess: setTestResult, onError: (e) => setTestResult({ ok: false, message: errorText(e) }) });
+  const test = useMutation({ mutationFn: () => testRepo({ account, repo, branch: devices.role === "device" && devices.ownBranch ? devices.ownBranch : branch }), onSuccess: setTestResult, onError: (e) => setTestResult({ ok: false, message: errorText(e), branches: [] }) });
   const applyMutation = useMutation({
     mutationFn: async () => {
-      const ok = await save({ ...values, sync: { ...values.sync, mode: "plugin", github: { account, repo, branch }, steps } });
+      const ok = await save({ ...values, sync: { ...values.sync, mode: "plugin", github: { account, repo, branch }, steps: stepsToSave, devices, embedPreload: embedPreload.trim() } });
       if (!ok) throw new Error("Could not save the settings.");
-      return apply({ account, repo, branch, steps, times, enabled, disableJobs: Object.entries(turnOff).filter(([, v]) => v).map(([k]) => k) });
+      return apply({ account, repo, branch, steps: stepsToSave, devices, embedPreload: embedPreload.trim(), times, enabled, disableJobs: Object.entries(turnOff).filter(([, v]) => v).map(([k]) => k) });
     },
     onSuccess: (r) => {
       if (r.ok) toast.show(r.message, { variant: "success" });
@@ -262,7 +269,13 @@ function PluginSyncForm({
   if (status.isLoading) return <ActivityIndicator color={c.foregroundMuted} />;
   if (!status.data) return <Text style={{ color: c.statusDanger }}>{errorText(status.error)}</Text>;
   const st = status.data;
-  const canSave = !steps.push || (!!account && !!repo);
+  const blocked =
+    stepsToSave.push && (!account || !repo)
+      ? shared
+        ? "Pick an account and a repository. Devices share memories through it."
+        : "Pick an account and a repository, or turn off Push to GitHub."
+      : devicesProblem(devices, branch);
+  const canSave = !blocked;
   const label = (t: string) => <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "600" }}>{t}</Text>;
 
   return (
@@ -270,7 +283,7 @@ function PluginSyncForm({
       <SettingsSection title="1. GitHub account">
         <View style={{ gap: 8 }}>
           {!st.ghFound ? (
-            <CommandHint theme={theme} text="The GitHub CLI (gh) is not installed on this Mac. Install it, then log in:" command="brew install gh && gh auth login" />
+            <CommandHint theme={theme} text="The GitHub CLI (gh) is not installed on this device. Install it, then log in:" command={st.scheduler === "launchd" ? "brew install gh && gh auth login" : "sudo apt install gh && gh auth login"} />
           ) : st.accounts.length === 0 ? (
             <CommandHint theme={theme} text="No GitHub account is logged in to gh. Log in from a terminal, then press Check again:" command="gh auth login" />
           ) : (
@@ -291,7 +304,7 @@ function PluginSyncForm({
                   />
                 ))}
               </View>
-              <Muted theme={theme}>Accounts come from gh on this Mac. The sync script asks gh for this account's token at run time; the plugin stores no token.</Muted>
+              <Muted theme={theme}>Accounts come from gh on this device. The sync script asks gh for this account's token at run time; the plugin stores no token.</Muted>
             </>
           )}
           <View style={{ flexDirection: "row" }}>
@@ -376,7 +389,7 @@ function PluginSyncForm({
       {account && repo ? (
         <SettingsSection title="3. Branch and connection">
           <SettingsCard>
-            <SettingsRow label="Branch" hint={`The vault is on "${st.vaultBranch}". Sync pushes this branch; it stops if the vault is on another one.`}>
+            <SettingsRow label="Branch" hint={`The vault is on "${st.vaultBranch}". ${devices.role === "device" ? "The main device pushes this branch, and sync here merges it." : "Sync pushes this branch."} It stops if the vault is on another one.`}>
               <TextInput
                 value={branch}
                 onChangeText={(v) => {
@@ -398,7 +411,18 @@ function PluginSyncForm({
         </SettingsSection>
       ) : null}
 
-      <SettingsSection title="4. What each sync does">
+      {account && repo ? (
+        <DevicesSection
+          theme={theme}
+          devices={devices}
+          onChange={setDevices}
+          mainBranch={branch}
+          remoteBranches={testResult?.branches ?? []}
+          status={st}
+        />
+      ) : null}
+
+      <SettingsSection title="5. What each sync does">
         <SettingsCard>
           <SettingsSwitch
             label="Copy Claude Code memories into the vault"
@@ -414,17 +438,33 @@ function PluginSyncForm({
             disabled={!st.canIndex}
             onValueChange={(v) => setSteps({ ...steps, refreshIndex: v })}
           />
+          {st.scheduler === "cron" && st.canIndex && steps.refreshIndex ? (
+            <Field
+              theme={theme}
+              label="Node module for the index run (optional)"
+              hint="A file that node loads before it makes embeddings, for example a CPU limit on a container host. Most devices do not need it."
+              value={embedPreload}
+              onChange={setEmbedPreload}
+              placeholder="~/path/to/module.mjs"
+            />
+          ) : null}
           <SettingsRow label="Commit all changes" hint="Always on. A last check blocks the commit if the changes look like an API key or token." />
-          <SettingsSwitch label="Push to GitHub" hint="Push only, never pull. If the remote is ahead, the run stops and tells you." value={steps.push} onValueChange={(v) => setSteps({ ...steps, push: v })} />
+          <SettingsSwitch
+            label="Push to GitHub"
+            hint={shared ? "Always on when more than one device writes the vault." : "Push only, never pull. If the remote is ahead, the run stops and tells you."}
+            value={stepsToSave.push}
+            disabled={shared}
+            onValueChange={(v) => setSteps({ ...steps, push: v })}
+          />
         </SettingsCard>
       </SettingsSection>
 
-      <SettingsSection title="5. When it runs">
+      <SettingsSection title="6. When it runs">
         <View style={{ gap: 16, padding: 16, borderRadius: 12, backgroundColor: c.surface1, borderWidth: 1, borderColor: c.border }}>
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
             <View style={{ flex: 1, gap: 2 }}>
               {label("Run on a schedule")}
-              <Muted theme={theme}>macOS runs the script at these times, also when Paseo is closed. If the Mac sleeps, it runs once on wake.</Muted>
+              <Muted theme={theme}>{scheduleHint(st.scheduler)}</Muted>
             </View>
             <Switch value={enabled} onValueChange={setEnabled} accessibilityLabel="Run on a schedule" />
           </View>
@@ -440,7 +480,7 @@ function PluginSyncForm({
               .map((j) => (
                 <SettingsSwitch
                   key={j.label}
-                  label={`Turn off ${j.label}`}
+                  label={`Turn off ${j.name}`}
                   hint="This job also syncs the vault. Turn it off so commits and pushes do not run twice. Its files stay; you can turn it on again later."
                   value={!!turnOff[j.label]}
                   onValueChange={(v) => setTurnOff({ ...turnOff, [j.label]: v })}
@@ -462,8 +502,176 @@ function PluginSyncForm({
           onPress={() => applyMutation.mutate()}
         />
       </View>
-      {!canSave ? <Muted theme={theme}>Pick an account and a repository, or turn off Push to GitHub.</Muted> : null}
+      {blocked ? <Muted theme={theme}>{blocked}</Muted> : null}
     </>
+  );
+}
+
+/** Why the device choice cannot be saved yet, or null. */
+function devicesProblem(d: SyncDevices, mainBranch: string): string | null {
+  if (d.role === "single") return null;
+  if (!mainBranch) return "Set the main branch in step 3.";
+  if (d.role === "main") return d.deviceBranches.length ? (d.deviceBranches.map((b) => branchProblem(b, mainBranch)).find(Boolean) ?? null) : "Add the branch of at least one other device.";
+  return branchProblem(d.ownBranch, mainBranch) ?? sharedDirsProblem(d.sharedClaudeDirs);
+}
+
+/** Step 4: what this device does when more than one device writes the vault. */
+function DevicesSection({
+  theme,
+  devices,
+  onChange,
+  mainBranch,
+  remoteBranches,
+  status,
+}: {
+  theme: Theme;
+  devices: SyncDevices;
+  onChange(d: SyncDevices): void;
+  mainBranch: string;
+  /** Branch names on GitHub, known after "Test connection". */
+  remoteBranches: string[];
+  status: { suggestedBranch: string; guardOn: boolean; canMergeDriver: boolean; mergeDriverOn: boolean; canImport: boolean };
+}) {
+  const c = theme.colors;
+  const [draft, setDraft] = useState("");
+  const main = mainBranch || "the main branch";
+  const add = (name: string) => {
+    onChange({ ...devices, deviceBranches: [...new Set([...devices.deviceBranches, name])] });
+    setDraft("");
+  };
+  const name = draft.trim();
+  const draftProblem = name ? branchProblem(name, mainBranch) : null;
+  const suggestions = remoteBranches.filter((b) => b !== mainBranch && !devices.deviceBranches.includes(b) && !branchProblem(b, mainBranch)).slice(0, 8);
+  const ownProblem = devices.ownBranch ? branchProblem(devices.ownBranch, mainBranch) : null;
+  const sharedProblem = sharedDirsProblem(devices.sharedClaudeDirs);
+
+  return (
+    <SettingsSection title="4. Other devices">
+      <View style={{ gap: 8 }}>
+        <ModeOption theme={theme} selected={devices.role === "single"} title="Only this device" text="No other device writes this vault." onPress={() => onChange({ ...devices, role: "single" })} />
+        <ModeOption
+          theme={theme}
+          selected={devices.role === "main"}
+          title="Main device"
+          text={`Each sync merges the branches of your other devices, then pushes ${main}. Choose this on one device only.`}
+          onPress={() => onChange({ ...devices, role: "main" })}
+        />
+        <ModeOption
+          theme={theme}
+          selected={devices.role === "device"}
+          title="Second device"
+          text={`Pushes only its own branch. Each sync also merges ${main}, so memories from the main device arrive here.`}
+          onPress={() => onChange({ ...devices, role: "device", ownBranch: devices.ownBranch || status.suggestedBranch })}
+        />
+      </View>
+      {devices.role === "single" ? null : (
+        <SettingsCard>
+          {devices.role === "main" ? (
+            <View style={{ gap: 10, padding: 16 }}>
+              <Text style={{ color: c.foreground, fontSize: 14 }}>Branches to merge</Text>
+              {devices.deviceBranches.length ? (
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                  {devices.deviceBranches.map((b) => (
+                    <Pressable
+                      key={b}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Remove branch ${b}`}
+                      onPress={() => onChange({ ...devices, deviceBranches: devices.deviceBranches.filter((x) => x !== b) })}
+                      style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 30, paddingHorizontal: 10, borderRadius: 8, backgroundColor: c.surface2 }}
+                    >
+                      <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "600", flexShrink: 1 }}>{b}</Text>
+                      <Icon name="X" size={12} color={c.foregroundMuted} />
+                    </Pressable>
+                  ))}
+                </View>
+              ) : (
+                <Muted theme={theme}>No branches yet. Add the branch your other device pushes.</Muted>
+              )}
+              {suggestions.length ? (
+                <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                  <Muted theme={theme}>On GitHub:</Muted>
+                  {suggestions.map((b) => (
+                    <Chip key={b} theme={theme} label={`Add ${b}`} selected={false} onPress={() => add(b)} />
+                  ))}
+                </View>
+              ) : null}
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <TextInput
+                  value={draft}
+                  onChangeText={setDraft}
+                  onSubmitEditing={() => (name && !draftProblem ? add(name) : undefined)}
+                  placeholder="branch-name"
+                  placeholderTextColor={c.foregroundMuted}
+                  autoCapitalize="none"
+                  accessibilityLabel="Branch of another device"
+                  style={{ flex: 1, minWidth: 0, maxWidth: 280, height: 32, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: draftProblem ? c.statusDanger : c.border, color: c.foreground, backgroundColor: c.surface0, fontSize: 13 }}
+                />
+                <Button theme={theme} label="Add branch" icon="Plus" disabled={!name || !!draftProblem} onPress={() => add(name)} />
+              </View>
+              {draftProblem ? <Text style={{ color: c.statusDanger, fontSize: 13 }}>{draftProblem}</Text> : null}
+            </View>
+          ) : (
+            <Field
+              theme={theme}
+              label="This device's branch"
+              hint={`Only this device pushes it. Add the same name on the main device, under "Branches to merge".`}
+              value={devices.ownBranch}
+              onChange={(v) => onChange({ ...devices, ownBranch: v.trim() })}
+              placeholder={status.suggestedBranch}
+              error={ownProblem}
+            />
+          )}
+          {devices.role === "device" && status.canImport ? (
+            <Field
+              theme={theme}
+              label="Shared Claude memory folders (optional)"
+              hint="Only when you copied a Claude memory folder from the main device to here. Both devices then update the same notes, not two copies. Write folder=project, with commas between them."
+              value={devices.sharedClaudeDirs}
+              onChange={(v) => onChange({ ...devices, sharedClaudeDirs: v })}
+              placeholder="-home-me-my-app=my-app"
+              error={sharedProblem}
+            />
+          ) : null}
+          <SettingsRow
+            label="Push guard"
+            hint={`${devices.role === "main" ? "Git on this device refuses a push to the branches above." : `Git on this device refuses a push to any branch except ${ownProblem || !devices.ownBranch ? "its own" : devices.ownBranch}.`} ${status.guardOn ? "On now." : "Save turns it on."}`}
+          >
+            <StatusDot color={status.guardOn ? c.statusSuccess : c.foregroundMuted} size={10} />
+          </SettingsRow>
+          <SettingsRow
+            label="Merge driver"
+            hint={
+              status.canMergeDriver
+                ? `Joins changes when two devices edit the same memory. ${status.mergeDriverOn ? "On now." : "Save turns it on."}`
+                : "This vault has no .scripts/merge-memory.py. If two devices edit the same note, sync stops and tells you."
+            }
+          >
+            <StatusDot color={status.canMergeDriver && status.mergeDriverOn ? c.statusSuccess : c.foregroundMuted} size={10} />
+          </SettingsRow>
+        </SettingsCard>
+      )}
+    </SettingsSection>
+  );
+}
+
+/** A label, a full-width input, and a hint or error below it. */
+function Field({ theme, label, hint, value, onChange, placeholder, error }: { theme: Theme; label: string; hint: string; value: string; onChange(v: string): void; placeholder: string; error?: string | null }) {
+  const c = theme.colors;
+  return (
+    <View style={{ gap: 6, padding: 16 }}>
+      <Text style={{ color: c.foreground, fontSize: 14 }}>{label}</Text>
+      <TextInput
+        value={value}
+        onChangeText={onChange}
+        placeholder={placeholder}
+        placeholderTextColor={c.foregroundMuted}
+        autoCapitalize="none"
+        accessibilityLabel={label}
+        style={{ height: 32, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: error ? c.statusDanger : c.border, color: c.foreground, backgroundColor: c.surface0, fontSize: 13 }}
+      />
+      {error ? <Text style={{ color: c.statusDanger, fontSize: 13 }}>{error}</Text> : null}
+      <Muted theme={theme}>{hint}</Muted>
+    </View>
   );
 }
 
@@ -518,7 +726,7 @@ function SwitchBack({ theme, values, save, onDone }: { theme: Theme; values: Mem
     <SettingsSection title="Switch back">
       <View style={{ gap: 10, padding: 16, borderRadius: 12, backgroundColor: theme.colors.surface1, borderWidth: 1, borderColor: theme.colors.border }}>
         <Muted theme={theme} size={13}>
-          Plugin sync is on now. Switching back turns off the plugin's launchd job. The plugin's script stays on disk.
+          Plugin sync is on now. Switching back turns off the plugin's job. The plugin's script stays on disk.
         </Muted>
         {old.length ? (
           <View style={{ gap: 6 }}>
@@ -526,7 +734,7 @@ function SwitchBack({ theme, values, save, onDone }: { theme: Theme; values: Mem
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
               <Chip theme={theme} label="None" selected={!reenable} onPress={() => setReenable("")} />
               {old.map((j) => (
-                <Chip key={j.label} theme={theme} label={j.label} selected={reenable === j.label} onPress={() => setReenable(j.label)} />
+                <Chip key={j.label} theme={theme} label={j.name} selected={reenable === j.label} onPress={() => setReenable(j.label)} />
               ))}
             </View>
           </View>

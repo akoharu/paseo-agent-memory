@@ -1,5 +1,6 @@
 import { defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
+import { SINGLE_DEVICE, SyncDevices } from "./devices";
 
 /**
  * Host settings. Every machine-specific value (vault path, launchd label, script path)
@@ -18,7 +19,7 @@ export const memorySettings = defineSettings({
     sync: z
       .object({
         /**
-         * "plugin": the plugin writes and owns the sync script and its launchd job.
+         * "plugin": the plugin writes and owns the sync script and its launchd job or crontab block.
          * "external": a launchd job and script the user already has, wherever the script lives.
          */
         mode: z.enum(["external", "plugin"]).default("external"),
@@ -38,6 +39,10 @@ export const memorySettings = defineSettings({
         steps: z
           .object({ importClaude: z.boolean().default(true), refreshIndex: z.boolean().default(true), push: z.boolean().default(true) })
           .default({ importClaude: true, refreshIndex: true, push: true }),
+        /** Plugin mode: what this device does when more than one device writes the vault. */
+        devices: SyncDevices.default(SINGLE_DEVICE),
+        /** Plugin mode: a module for "node --import" when the sync runs "qmd embed", for example a CPU cap. Optional. */
+        embedPreload: z.string().default(""),
       })
       .default({
         mode: "external",
@@ -47,6 +52,8 @@ export const memorySettings = defineSettings({
         importManifestPath: "",
         github: { account: "", repo: "", branch: "" },
         steps: { importClaude: true, refreshIndex: true, push: true },
+        devices: SINGLE_DEVICE,
+        embedPreload: "",
       }),
     /** Last agent choice for maintenance agents: "provider" or "provider/model". */
     agentProvider: z.string().default("claude"),

@@ -35,13 +35,13 @@ The vault already has the data and the `om` tools. The plugin adds the missing v
 
 - Used in the Paseo desktop app on macOS, on a wide window, a few times a day: after a big agent session, before a handoff, and when a memory seems wrong. Sometimes checked on the phone.
 - Vault size today: about 550 memories, about 100 inbox work records, 626 wikilinks, 540 `om` calls in the audit log. It grows by 10 to 40 notes a day.
-- Sync runs from a macOS launchd job, so it works while Paseo is closed. Either the plugin installs its own script (pick a gh account, a repository, the branch, times, and steps), or the user points the plugin to a sync script they wrote. A run can import native Claude Code memories (when the vault has an importer script), refresh the search index, commit with a secret check, and push to a private git remote. The Mac is the only writer.
+- Sync runs from a launchd job (macOS) or cron (Linux), so it works while Paseo is closed. Either the plugin installs its own script (pick a gh account, a repository, the branch, times, and steps), or the user points the plugin to a sync script they wrote. A run can import native Claude Code memories (when the vault has an importer script), refresh the search index, commit with a secret check, and push to a private git remote. More than one device can write the vault: each device pushes only its own branch, and the main device merges the others.
 
 ## Capabilities and Constraints
 
 - Reads vault files directly on the daemon machine: `memories/`, `inbox/`, `brain/`, `om-projects.json`, `vault-manifest.json`, `.claude/om-mcp-audit.jsonl`, and the sync logs in `~/Library/Logs`.
 - Writes memory only through `om` tools (`remember` with `supersedes`). Never edits files under `memories/` directly.
-- Edits `om-projects.json` (project registry) and the launchd plist for the sync schedule.
+- Edits `om-projects.json` (project registry) and the launchd plist or a marked crontab block for the sync schedule. With more than one device, it sets the push guard and the merge driver in the vault's git config.
 - Starts Paseo agents in the vault for `/om-intake`, `/om-tidy`, and `/om-vault-audit`, only after a clear user action.
 - Paseo plugin rules: React Native primitives only, no DOM or HTML elements, colors from the host theme tokens, `layout.compact` for phones. Paseo 0.18.2 or later.
 - Notes can hold sensitive operational detail (hosts, account names). Nothing leaves the daemon machine except the existing git push.

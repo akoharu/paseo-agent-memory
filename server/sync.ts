@@ -2,8 +2,9 @@ import { spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { dirname, join } from "node:path";
-import type { SyncRun, SyncTime } from "../shared/contracts";
-import { cleanRemote, expandHome, fileExists, resolveIn, run } from "./util";
+import type { Scheduler, SyncRun, SyncTime } from "../shared/contracts";
+import { cronCommand, cronLines, cronSupported, foreignLines, isCronLineId, parseBlock, readCrontab, withBlock, withForeignLine, writeCrontab } from "./cron";
+import { cleanRemote, expandHome, fileExists, resolveIn, run, tildify } from "./util";
 
 const AGENTS_DIR = join(homedir(), "Library", "LaunchAgents");
 const uid = (): number => (typeof process.getuid === "function" ? process.getuid() : 0);
@@ -13,11 +14,16 @@ export interface SyncConfig {
   label: string;
   scriptPath: string;
   logPath: string;
+  /** Branch the sync pushes, when it is not the vault's own branch (a second device). */
+  pushBranch?: string;
 }
 
-export function launchdSupported(): boolean {
-  return platform() === "darwin";
+export function scheduler(): Scheduler {
+  if (platform() === "darwin") return "launchd";
+  return cronSupported() ? "cron" : "none";
 }
+const launchdSupported = () => scheduler() === "launchd";
+const NO_SCHEDULER = "Scheduling needs launchd (macOS) or cron (Linux). On Linux, install cron first.";
 
 export function plistPathFor(label: string): string {
   return join(AGENTS_DIR, label + ".plist");
@@ -51,11 +57,32 @@ async function writePlist(path: string, data: Plist): Promise<void> {
   renameSync(tmpPlist, path);
 }
 
+/** A script outside the vault that runs git on it, for example a hand-written merge or push job. */
+export function scriptSyncsVault(path: string, vault: string): boolean {
+  let text = "";
+  try {
+    if (statSync(path).size > 256 * 1024) return false;
+    text = readFileSync(path, "utf8");
+  } catch {
+    return false;
+  }
+  const rest = vault.startsWith(homedir() + "/") ? vault.slice(homedir().length) : null;
+  const spellings = [vault, ...(rest ? ["$HOME" + rest, "${HOME}" + rest, "~" + rest] : [])];
+  return spellings.some((s) => text.includes(s)) && /\bgit\b[^\n]*\b(commit|merge|push)\b/.test(text);
+}
+
+/** Absolute paths in a cron line or a plist, with "$HOME" and "~" filled in. */
+const pathsIn = (text: string) => (text.replace(/\$\{?HOME\}?|(?<=^|[\s"'>])~(?=\/)/g, homedir()).match(/\/[^\s"'<>|;&]+/g) ?? []);
+
+const cronLineSyncs = (line: string, vault: string) =>
+  pathsIn(line).some((p) => p === vault || p.startsWith(vault + "/") || scriptSyncsVault(p, vault));
+
 /**
- * Find launchd jobs that run a script inside the vault. Used when no label is set,
- * so the plugin can adopt an existing job instead of creating a second one.
+ * Find launchd jobs or cron lines that run a script inside the vault, or a script that syncs it. Used when no
+ * label is set, so the plugin can adopt an existing job instead of creating a second one.
  */
 export async function findVaultJobs(vault: string): Promise<string[]> {
+  if (scheduler() === "cron") return foreignLines(await readCrontab()).filter((l) => cronLineSyncs(l.line, vault)).map((l) => l.id);
   if (!launchdSupported()) return [];
   let files: string[] = [];
   try {
@@ -64,6 +91,7 @@ export async function findVaultJobs(vault: string): Promise<string[]> {
     return [];
   }
   const found: string[] = [];
+  const outside: string[] = [];
   for (const f of files) {
     let text = "";
     try {
@@ -71,9 +99,19 @@ export async function findVaultJobs(vault: string): Promise<string[]> {
     } catch {
       continue;
     }
-    if (text.includes(vault)) found.push(f.replace(/\.plist$/, ""));
+    const label = f.replace(/\.plist$/, "");
+    if (text.includes(vault)) found.push(label);
+    else if ([...text.matchAll(/<string>(\/[^<]+)<\/string>/g)].some((m) => scriptSyncsVault(m[1]!, vault))) outside.push(label);
   }
-  return found;
+  return [...found, ...outside];
+}
+
+/** What to call a job in the UI: the launchd label, or the cron line. */
+export async function jobName(label: string): Promise<string> {
+  if (!isCronLineId(label)) return label;
+  const line = foreignLines(await readCrontab()).find((l) => l.id === label)?.line ?? label;
+  const short = line.split(homedir()).join("~");
+  return short.length > 100 ? short.slice(0, 99) + "…" : short;
 }
 
 function timesFromPlist(p: Plist | null): SyncTime[] {
@@ -107,6 +145,11 @@ export function scriptFor(cfg: SyncConfig): string {
 /** The script an existing launchd job runs: the last ProgramArguments entry that is a file. */
 export async function jobScript(label: string): Promise<string> {
   if (!label) return "";
+  if (scheduler() === "cron") {
+    const text = await readCrontab();
+    const command = isCronLineId(label) ? foreignLines(text).find((l) => l.id === label)?.line : parseBlock(text, label)?.command;
+    return pathsIn(command ?? "").find((p) => /\.(sh|bash)$/.test(p) && fileExists(p)) ?? "";
+  }
   const p = await readPlist(plistPathFor(label));
   const args = Array.isArray(p?.ProgramArguments) ? (p!.ProgramArguments as unknown[]).map(String) : [];
   for (let i = args.length - 1; i >= 0; i--) if (args[i]!.startsWith("/") && fileExists(args[i]!)) return args[i]!;
@@ -122,7 +165,8 @@ export function logFor(cfg: SyncConfig, plist?: Plist | null): string {
   if (cfg.logPath) return expandHome(cfg.logPath);
   const fromPlist = plist?.StandardOutPath;
   if (typeof fromPlist === "string" && fromPlist) return fromPlist;
-  return join(homedir(), "Library", "Logs", (cfg.label || "agent-memory-sync") + ".log");
+  const dir = platform() === "darwin" ? join(homedir(), "Library", "Logs") : join(homedir(), ".local", "state", "agent-memory");
+  return join(dir, (cfg.label || "agent-memory-sync") + ".log");
 }
 
 /** Log path as launchd writes it: settings first, then the job's own StandardOutPath. */
@@ -172,12 +216,12 @@ function tailFile(path: string, maxBytes: number): string {
   }
 }
 
-export async function gitState(vault: string) {
+export async function gitState(vault: string, pushBranch?: string) {
   const g = (args: string[]) => run("/usr/bin/git", ["-C", vault, ...args]);
   const [branch, status, ahead, last, remote] = await Promise.all([
     g(["rev-parse", "--abbrev-ref", "HEAD"]),
     g(["status", "--porcelain"]),
-    g(["rev-list", "--count", "@{u}..HEAD"]),
+    g(["rev-list", "--count", `${pushBranch ? `refs/remotes/origin/${pushBranch}` : "@{u}"}..HEAD`]),
     g(["log", "-1", "--format=%h%x09%cI%x09%s"]),
     g(["remote", "get-url", "origin"]),
   ]);
@@ -192,49 +236,74 @@ export async function gitState(vault: string) {
   };
 }
 
+/** cron does not say if a job runs. The plugin's script holds a lock folder next to it while it runs. */
+function lockHeld(cfg: SyncConfig): boolean {
+  const script = scriptFor(cfg);
+  if (!script) return false;
+  try {
+    return Date.now() - statSync(join(dirname(script), "sync.lock")).mtimeMs < 60 * 60_000;
+  } catch {
+    return false;
+  }
+}
+
 export async function syncStatus(cfg: SyncConfig) {
-  const supported = launchdSupported();
-  const plistPath = cfg.label ? plistPathFor(cfg.label) : "";
-  const plist = cfg.label ? await readPlist(plistPath) : null;
-  const state = cfg.label && supported ? await launchctlState(cfg.label) : { loaded: false, running: false, lastExit: null, disabled: false };
+  const kind = scheduler();
+  const supported = kind !== "none";
+  const plistPath = !cfg.label ? "" : kind === "launchd" ? plistPathFor(cfg.label) : kind === "cron" ? "crontab" : "";
+  const plist = cfg.label && kind === "launchd" ? await readPlist(plistPath) : null;
+  const block = cfg.label && kind === "cron" ? parseBlock(await readCrontab(), cfg.label) : null;
+  const state =
+    cfg.label && kind === "launchd"
+      ? await launchctlState(cfg.label)
+      : { loaded: block?.enabled ?? false, running: lockHeld(cfg), lastExit: null, disabled: false };
   const script = scriptFor(cfg);
   const logPath = logFor(cfg, plist);
   let problem: string | null = null;
-  if (!supported) problem = "Scheduling uses launchd, which needs macOS.";
-  else if (!cfg.label) problem = "No sync job is set. Pick a launchd label in settings.";
+  if (!supported) problem = NO_SCHEDULER;
+  else if (!cfg.label) problem = "No sync job is set. Pick a job label in settings.";
   else if (!script) problem = "Sync is not set up yet. Open Settings > Sync to back up the vault.";
   else if (!fileExists(script)) problem = "The sync script was not found.";
   return {
     supported,
+    scheduler: kind,
     label: cfg.label,
     plistPath,
-    installed: plist !== null,
+    installed: plist !== null || block !== null,
     loaded: state.loaded && !state.disabled,
     running: state.running,
     lastExitCode: state.lastExit,
-    times: timesFromPlist(plist),
+    times: block ? block.times : timesFromPlist(plist),
     scriptPath: script,
     scriptExists: fileExists(script),
     logPath,
     runs: parseRuns(tailFile(logPath, 64 * 1024), 12),
-    git: await gitState(cfg.vault),
+    git: await gitState(cfg.vault, cfg.pushBranch),
     problem,
   };
 }
 
 export async function saveSchedule(cfg: SyncConfig, enabled: boolean, times: SyncTime[]): Promise<string> {
-  if (!launchdSupported()) throw new Error("Scheduling uses launchd, which needs macOS.");
-  if (!cfg.label) throw new Error("Set a launchd label in settings first.");
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(cfg.label)) throw new Error("The launchd label can use letters, numbers, dots, dashes, and underscores only.");
+  const kind = scheduler();
+  if (kind === "none") throw new Error(NO_SCHEDULER);
+  if (!cfg.label) throw new Error("Set a job label in settings first.");
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(cfg.label)) throw new Error("The job label can use letters, numbers, dots, dashes, and underscores only.");
   const script = scriptFor(cfg);
   if (!script) throw new Error("Choose your sync script first.");
   if (!fileExists(script)) throw new Error(`The sync script was not found: ${script}`);
-  const path = plistPathFor(cfg.label);
-  const current = (await readPlist(path)) ?? {};
-  const logPath = logFor(cfg, current);
   const unique = [...new Map(times.map((t) => [t.hour * 60 + t.minute, t])).values()].sort(
     (a, b) => a.hour * 60 + a.minute - (b.hour * 60 + b.minute),
   );
+  if (kind === "cron") {
+    const logPath = logFor(cfg);
+    mkdirSync(dirname(logPath), { recursive: true });
+    const text = await readCrontab();
+    await writeCrontab(withBlock(text, cfg.label, cronLines(unique, cronCommand(programFor(script), logPath)), enabled));
+    return savedMessage(enabled, unique);
+  }
+  const path = plistPathFor(cfg.label);
+  const current = (await readPlist(path)) ?? {};
+  const logPath = logFor(cfg, current);
   const next: Plist = {
     ...current,
     Label: cfg.label,
@@ -259,19 +328,27 @@ export async function saveSchedule(cfg: SyncConfig, enabled: boolean, times: Syn
   await run("/bin/launchctl", ["bootout", target]);
   if (!enabled) {
     await run("/bin/launchctl", ["disable", target]);
-    return unique.length ? "Schedule saved. The job is turned off." : "The job is turned off.";
+    return savedMessage(false, unique);
   }
   await run("/bin/launchctl", ["enable", target]);
   const boot = await run("/bin/launchctl", ["bootstrap", `gui/${uid()}`, path]);
   if (boot.code !== 0) throw new Error("launchd did not load the job: " + (boot.stderr || boot.stdout).trim());
-  return unique.length ? `Schedule saved: ${unique.map(fmt).join(", ")}.` : "Saved with no times. The job only runs when you press Run now.";
+  return savedMessage(true, unique);
+}
+
+function savedMessage(enabled: boolean, times: SyncTime[]): string {
+  if (!enabled) return times.length ? "Schedule saved. The job is turned off." : "The job is turned off.";
+  if (!times.length) return "Saved with no times. The job only runs when you press Run now.";
+  const minutes = new Set(times.map((t) => t.minute));
+  if (times.length === 24 && minutes.size === 1) return `Schedule saved: every hour at :${String(times[0]!.minute).padStart(2, "0")}.`;
+  return `Schedule saved: ${times.map(fmt).join(", ")}.`;
 }
 
 const fmt = (t: SyncTime) => `${String(t.hour).padStart(2, "0")}:${String(t.minute).padStart(2, "0")}`;
 
 export async function runNow(cfg: SyncConfig): Promise<string> {
   const state = cfg.label && launchdSupported() ? await launchctlState(cfg.label) : null;
-  if (state?.running) return "A sync is already running.";
+  if (state?.running || (!state && lockHeld(cfg))) return "A sync is already running.";
   if (state?.loaded && !state.disabled) {
     const r = await run("/bin/launchctl", ["kickstart", `gui/${uid()}/${cfg.label}`]);
     if (r.code === 0) return "Sync started.";
@@ -288,9 +365,20 @@ export async function runNow(cfg: SyncConfig): Promise<string> {
   return "Sync started.";
 }
 
-/** Turn a launchd job on or off and keep that choice across logins. */
+/** Turn a launchd job or a cron line on or off, and keep that choice across logins. */
 export async function setJobEnabled(label: string, enabled: boolean): Promise<string> {
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(label)) throw new Error("Invalid launchd label.");
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(label)) throw new Error("Invalid job label.");
+  if (scheduler() === "cron") {
+    const text = await readCrontab();
+    if (isCronLineId(label)) {
+      await writeCrontab(withForeignLine(text, label, enabled));
+    } else {
+      const block = parseBlock(text, label);
+      if (block) await writeCrontab(withBlock(text, label, cronLines(block.times, block.command), enabled));
+      else if (enabled) throw new Error(`No crontab block for ${label}.`);
+    }
+    return enabled ? `Turned on ${label}.` : `Turned off ${label}.`;
+  }
   const target = `gui/${uid()}/${label}`;
   if (!enabled) {
     await run("/bin/launchctl", ["bootout", target]);
@@ -306,6 +394,10 @@ export async function setJobEnabled(label: string, enabled: boolean): Promise<st
 }
 
 export async function jobLoaded(label: string): Promise<boolean> {
+  if (scheduler() === "cron") {
+    const text = await readCrontab();
+    return isCronLineId(label) ? !!foreignLines(text).find((l) => l.id === label)?.enabled : !!parseBlock(text, label)?.enabled;
+  }
   const s = await launchctlState(label);
   return s.loaded && !s.disabled;
 }

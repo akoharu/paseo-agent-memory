@@ -3,10 +3,11 @@ import { Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Pressable, Switch, Text, View } from "react-native";
-import { syncScheduleRpc, type SyncTime } from "../shared/contracts";
+import { type Scheduler, syncScheduleRpc, type SyncTime } from "../shared/contracts";
 import { Button, Chip, clock, Muted, tabular, type Theme } from "./kit";
 
 const PRESETS: Array<{ label: string; times: SyncTime[] }> = [
+  { label: "Every hour", times: Array.from({ length: 24 }, (_, hour) => ({ hour, minute: 0 })) },
   { label: "Once a day", times: [{ hour: 18, minute: 0 }] },
   { label: "Twice a day", times: [{ hour: 12, minute: 0 }, { hour: 18, minute: 0 }] },
   { label: "Work hours, every 3 h", times: [9, 12, 15, 18].map((hour) => ({ hour, minute: 0 })) },
@@ -24,17 +25,25 @@ function parseClock(text: string): SyncTime | null {
 export const same = (a: SyncTime[], b: SyncTime[]) => a.length === b.length && a.every((t, i) => t.hour === b[i]!.hour && t.minute === b[i]!.minute);
 export const sortTimes = (t: SyncTime[]) => [...new Map(t.map((x) => [x.hour * 60 + x.minute, x])).values()].sort((a, b) => a.hour * 60 + a.minute - (b.hour * 60 + b.minute));
 
-/** Edit the launchd run times. Saving rewrites the job's plist and reloads it. */
+export function scheduleHint(s: Scheduler): string {
+  return s === "cron"
+    ? "cron runs the script at these times, also when Paseo is closed. If the device is off at that time, that run is skipped."
+    : "macOS runs the script at these times, also when Paseo is closed. If the Mac sleeps, it runs once on wake.";
+}
+
+/** Edit the run times. Saving rewrites the launchd job or the crontab block. */
 export function ScheduleEditor({
   theme,
   initialTimes,
   initialEnabled,
+  scheduler,
   disabledReason,
   onSaved,
 }: {
   theme: Theme;
   initialTimes: SyncTime[];
   initialEnabled: boolean;
+  scheduler: Scheduler;
   disabledReason: string | null;
   onSaved?(): void;
 }) {
@@ -66,7 +75,7 @@ export function ScheduleEditor({
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
         <View style={{ flex: 1, gap: 2 }}>
           <Text style={{ color: c.foreground, fontSize: 14, fontWeight: "600" }}>Run sync on a schedule</Text>
-          <Muted theme={theme}>macOS runs the job at these times, also when Paseo is closed. If the Mac sleeps, it runs once on wake.</Muted>
+          <Muted theme={theme}>{scheduleHint(scheduler)}</Muted>
         </View>
         <Switch value={enabled} onValueChange={setEnabled} accessibilityLabel="Run sync on a schedule" disabled={!!disabledReason} />
       </View>

@@ -1,11 +1,12 @@
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, platform } from "node:os";
 import { join } from "node:path";
+import type { SyncDevices } from "../shared/devices";
 import { hasQmd } from "./search-models";
 import { SYNC_SCRIPT } from "./sync-script";
 import { fileExists, run } from "./util";
 
-/** The plugin's own launchd job. Generic on purpose: no user name in the label. */
+/** The plugin's own job (launchd label, or the name of its crontab block). Generic on purpose: no user name in the label. */
 export const PLUGIN_LABEL = "sh.paseo.agent-memory.sync";
 
 export function dataDir(): string {
@@ -13,8 +14,10 @@ export function dataDir(): string {
 }
 export const pluginScriptPath = () => join(dataDir(), "vault-sync.sh");
 export const pluginEnvPath = () => join(dataDir(), "sync.env");
-export const pluginLogPath = () => join(homedir(), "Library", "Logs", "agent-memory-sync.log");
-export const pluginImportManifest = () => join(homedir(), "Library", "Logs", "agent-memory-import.json");
+/** macOS keeps logs in ~/Library/Logs; elsewhere they sit next to the script. */
+const logDir = () => (platform() === "darwin" ? join(homedir(), "Library", "Logs") : dataDir());
+export const pluginLogPath = () => join(logDir(), "agent-memory-sync.log");
+export const pluginImportManifest = () => join(logDir(), "agent-memory-import.json");
 
 // ---------- gh CLI ----------
 
@@ -97,8 +100,8 @@ export async function createRepo(gh: string, account: string, name: string): Pro
   return full;
 }
 
-/** Check that the account can reach the repo, and report the remote branch head if any. */
-export async function testRepo(gh: string, account: string, repo: string, branch: string): Promise<string> {
+/** Check that the account can reach the repo, and report the remote branch head and the branch names. */
+export async function testRepo(gh: string, account: string, repo: string, branch: string): Promise<{ message: string; branches: string[] }> {
   const token = await tokenFor(gh, account);
   const helper = "!f() { echo username=x-access-token; echo password=$SYNC_TOKEN; }; f";
   const { execFile } = await import("node:child_process");
@@ -111,13 +114,14 @@ export async function testRepo(gh: string, account: string, repo: string, branch
         if (err) return reject(new Error(String(stderr).trim().split("\n").pop() || "Could not reach the repository."));
         const heads = String(stdout).split("\n").filter((l) => l.includes("refs/heads/"));
         const mine = heads.find((l) => l.endsWith(`refs/heads/${branch}`));
-        resolve(
+        const branches = heads.map((l) => l.split("refs/heads/")[1]!.trim());
+        const message =
           heads.length === 0
             ? `Connected. ${repo} is empty; the first sync creates branch ${branch}.`
             : mine
               ? `Connected. Branch ${branch} is at ${mine.slice(0, 7)}.`
-              : `Connected. Branch ${branch} does not exist yet; the first sync creates it.`,
-        );
+              : `Connected. Branch ${branch} does not exist yet; the first sync creates it.`;
+        resolve({ message, branches });
       },
     );
   });
@@ -139,9 +143,12 @@ export interface PluginSyncConfig {
   push: boolean;
   /** Model files "qmd embed" needs. The sync skips the index refresh while one is missing. */
   searchModels: string[];
+  devices: SyncDevices;
+  /** Optional module for "node --import" on the embed run. */
+  embedPreload: string;
 }
 
-/** Write the script and its env file. launchd setup is done by saveSchedule with the plugin label. */
+/** Write the script and its env file. the schedule is set by saveSchedule with the plugin label. */
 export async function writePluginScript(cfg: PluginSyncConfig): Promise<void> {
   const dir = dataDir();
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -155,10 +162,15 @@ export async function writePluginScript(cfg: PluginSyncConfig): Promise<void> {
     `GH_ACCOUNT=${q(cfg.account)}`,
     `REPO=${q(cfg.repo)}`,
     `BRANCH=${q(cfg.branch)}`,
+    `ROLE=${q(cfg.devices.role)}`,
+    `PUSH_BRANCH=${q(cfg.devices.role === "device" ? cfg.devices.ownBranch : cfg.branch)}`,
+    `DEVICE_BRANCHES=${q(cfg.devices.role === "main" ? cfg.devices.deviceBranches.join(" ") : "")}`,
+    ...(cfg.devices.role === "device" && cfg.devices.sharedClaudeDirs ? [`export OM_CLAUDE_SHARED_DIRS=${q(cfg.devices.sharedClaudeDirs)}`] : []),
     `DO_IMPORT=${cfg.importClaude ? 1 : 0}`,
     `DO_INDEX=${cfg.refreshIndex ? 1 : 0}`,
     `DO_PUSH=${cfg.push ? 1 : 0}`,
     `SEARCH_MODELS=${q(cfg.searchModels.join(":"))}`,
+    `QMD_PRELOAD=${q(cfg.embedPreload)}`,
     `IMPORT_MANIFEST=${q(pluginImportManifest())}`,
     `COMMIT_NAME=${q(name)}`,
     `COMMIT_EMAIL=${q(email)}`,
