@@ -43,11 +43,12 @@ import { findVaults, isVault, omRegistration, resolveNode, resolveVault } from "
 import { makeDemoVault } from "./server/demo-vault";
 import { archiveBatch, editItem, listBatches, newProposalsFile, proposalsDir, saveItems, skipItems } from "./server/proposals";
 import { createRepo, dataDir, findGh, ghAccounts, listRepos, PLUGIN_LABEL, pluginLogPath, pluginScriptPath, testRepo, vaultCapabilities, writePluginScript } from "./server/plugin-sync";
-import { findVaultJobs, jobLoaded, jobScript, parseRuns, setJobEnabled, runNow, saveSchedule, syncStatus, resolveLogPath, type SyncConfig } from "./server/sync";
+import { checkDevices, deviceState, installGuard, installMergeDriver, removeGuard } from "./server/devices";
+import { findVaultJobs, jobLoaded, jobName, jobScript, parseRuns, setJobEnabled, runNow, saveSchedule, scheduler, syncStatus, resolveLogPath, type SyncConfig } from "./server/sync";
 import { buildIndex, flagsFor, frontmatterAsText, searchNotes, type VaultIndex } from "./server/vault";
-import { cleanRemote, run, tildify } from "./server/util";
+import { cleanRemote, expandHome, run, tildify } from "./server/util";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { agentPrompt } from "./server/agents";
 import { searchModels, searchStatus, searchStatusWithSizes, searchSummary, setSearch, startDownload, writeLastRecall } from "./server/search-models";
 
@@ -86,7 +87,7 @@ export default function contribute(server: PluginServerContext) {
 
   async function syncConfig(vault: string): Promise<SyncConfig> {
     const s = (await current()).sync;
-    if (s.mode === "plugin") return { vault, label: PLUGIN_LABEL, scriptPath: pluginScriptPath(), logPath: pluginLogPath() };
+    if (s.mode === "plugin") return { vault, label: PLUGIN_LABEL, scriptPath: pluginScriptPath(), logPath: pluginLogPath(), pushBranch: s.devices.role === "device" ? s.devices.ownBranch : undefined };
     let label = s.launchdLabel;
     if (!label) label = (await findVaultJobs(vault)).filter((l) => l !== PLUGIN_LABEL)[0] ?? "";
     // No label at all: a new job for the user's own script.
@@ -439,7 +440,9 @@ export default function contribute(server: PluginServerContext) {
       ...vaultCapabilities(vault),
       pluginLabel: PLUGIN_LABEL,
       pluginInstalled: existsSync(pluginScriptPath()),
-      otherJobs: await Promise.all(jobs.map(async (label) => ({ label, loaded: await jobLoaded(label) }))),
+      otherJobs: await Promise.all(jobs.map(async (label) => ({ label, name: await jobName(label), loaded: await jobLoaded(label) }))),
+      scheduler: scheduler(),
+      ...(await deviceState(vault)),
     };
   });
 
@@ -449,20 +452,35 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(githubTestRpc, async ({ account, repo, branch }) => {
     try {
-      return { ok: true, message: await testRepo(await findGh(), account, repo, branch) };
+      return { ok: true, ...(await testRepo(await findGh(), account, repo, branch)) };
     } catch (e) {
-      return { ok: false, message: (e as Error).message };
+      return { ok: false, message: (e as Error).message, branches: [] };
     }
   });
 
-  server.handle(syncApplyRpc, async ({ account, repo, branch, steps, times, enabled, disableJobs }) => {
+  /** Guard and merge driver for a vault with several devices; back to normal for a single device. */
+  async function setUpDevices(vault: string, role: MemorySettings["sync"]["devices"]["role"]): Promise<string> {
+    if (role === "single") {
+      await removeGuard(vault);
+      return "";
+    }
+    await installGuard(vault);
+    return (await installMergeDriver(vault)) ? "Push guard and merge driver are on." : "Push guard is on.";
+  }
+
+  server.handle(syncApplyRpc, async ({ account, repo, branch, steps, times, enabled, disableJobs, devices, embedPreload }) => {
     try {
       const vault = await vaultOrThrow();
       const gh = await findGh();
       if (steps.push && (!gh || !account || !repo)) throw new Error("Pick a GitHub account and a repository first, or turn off Push.");
+      const mainBranch = branch || (await run("git", ["-C", vault, "branch", "--show-current"])).stdout.trim();
+      checkDevices(devices, mainBranch, steps.push);
+      const preload = embedPreload ? expandHome(embedPreload) : "";
+      if (preload && !(isAbsolute(preload) && existsSync(preload))) throw new Error(`The preload module was not found: ${embedPreload}`);
       const node = await resolveNode((await current()).nodePath);
       const embedModels = searchModels(vault).filter((m) => m.role === "embed").map((m) => m.path);
-      await writePluginScript({ vault, node: node.path, gh, account, repo, branch, ...steps, searchModels: embedModels });
+      await writePluginScript({ vault, node: node.path, gh, account, repo, branch, ...steps, searchModels: embedModels, devices, embedPreload: preload });
+      const extra = await setUpDevices(vault, devices.role);
       const message = await saveSchedule({ vault, label: PLUGIN_LABEL, scriptPath: pluginScriptPath(), logPath: pluginLogPath() }, enabled, times);
       const off: string[] = [];
       for (const label of disableJobs) {
@@ -470,7 +488,7 @@ export default function contribute(server: PluginServerContext) {
         await setJobEnabled(label, false);
         off.push(label);
       }
-      return { ok: true, message: off.length ? `${message} Turned off ${off.join(", ")}.` : message };
+      return { ok: true, message: [message, extra, off.length ? `Turned off ${off.length === 1 ? "1 older job" : `${off.length} older jobs`}.` : ""].filter(Boolean).join(" ") };
     } catch (e) {
       return { ok: false, message: (e as Error).message };
     }

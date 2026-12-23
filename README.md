@@ -12,7 +12,7 @@ built on [obsidian-mind](https://github.com/breferrari/obsidian-mind) and its `o
 [![CI](https://github.com/akoharu/paseo-agent-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/akoharu/paseo-agent-memory/actions/workflows/ci.yml)
 ![Status beta](https://img.shields.io/badge/status-beta-d29922)
 ![Paseo 0.18.2+](https://img.shields.io/badge/Paseo-0.18.2%2B-2f81f7)
-![macOS](https://img.shields.io/badge/schedule-macOS%20launchd-555)
+![macOS](https://img.shields.io/badge/schedule-launchd%20%7C%20cron-555)
 ![React Native](https://img.shields.io/badge/UI-desktop%20%C2%B7%20web%20%C2%B7%20phone-8957e5)
 ![License MIT](https://img.shields.io/badge/license-MIT-3fb950)
 
@@ -108,11 +108,11 @@ which starts `/om-correct` with the fact you type.
 
 ### Backup to GitHub, on your schedule
 
-The plugin installs its own sync script and launchd job, so sync runs even when Paseo is closed.
+The plugin installs its own sync script and its launchd job (macOS) or cron lines (Linux), so sync runs even when Paseo is closed.
 In settings you pick a GitHub account from `gh`, a repository it can push to (or create a new
 private one), the branch, the run times, and what each run does: import Claude Code memories,
 refresh the search index, commit, and push. No token is stored; the script asks `gh` for the
-account's token at run time. Already have a sync script you wrote? Point the plugin to it, and set its run times here.
+account's token at run time. More than one computer? See [Sync with more than one device](#sync-with-more-than-one-device). Already have a sync script you wrote? Point the plugin to it, and set its run times here.
 
 </td>
 <td><img src="assets/screenshots/schedule.png" alt="Sync schedule editor" /></td>
@@ -145,7 +145,7 @@ flowchart LR
   CC & CX -- "recall · remember · record_work" --> OM["om MCP server"]
   OM --> V[("obsidian-mind vault<br/>memories · inbox · brain")]
   P["Agent memory plugin<br/>(Paseo daemon)"] -- "reads notes, links,<br/>audit log, sync log" --> V
-  P -- "writes run times" --> L["launchd job<br/>sync script"]
+  P -- "writes run times" --> L["launchd or cron<br/>sync script"]
   L -- "commit + push" --> G[(private git remote)]
   P -- "starts maintenance agents" --> A["Paseo agent in the vault"] -- "writes through" --> OM
   UI["Paseo app<br/>desktop · web · phone"] <--> P
@@ -226,6 +226,35 @@ After the first run, only new or changed notes are embedded: about 5 to 10 secon
 background (after `remember`, and in each sync run). A full run happens again only on a new
 device, after the QMD cache (`~/.cache/qmd`) is deleted, or after the embedding model changes.
 
+## Sync with more than one device
+
+Two or more devices can write the same vault, for example a laptop and a server. Each device pushes
+only its own branch, so they never overwrite each other.
+
+| | Main device (one only) | Second device |
+| --- | --- | --- |
+| Pushes | the main branch | its own branch |
+| Merges | the branch of every other device | the main branch |
+
+1. On the second device: clone the vault repository, keep it on the main branch, and register `om`.
+   In **Settings → Sync** pick **Second device** and give it a branch name.
+2. On the main device: pick **Main device** and add that branch name.
+3. Set the times. With "every hour", a memory from one device reaches the other in one or two hours.
+   It is faster when the second device runs some minutes before the main device.
+
+What saving does, besides the schedule:
+
+- **Push guard.** `core.hooksPath` in the vault points to hooks from the plugin. The `pre-push` hook
+  refuses a push to a branch of another device. Hooks you already had still run. Pick **Only this
+  device** and save to put the old value back.
+- **Merge driver.** If the vault has `.scripts/merge-memory.py`, the plugin sets it as the
+  `om-memory` merge driver. `.gitattributes` in the vault says which files use it, for example
+  `memories/**/*.md merge=om-memory`. The plugin does not write these two files.
+- **Conflicts.** If git cannot merge, the run fails, names the file, and leaves the vault as it was.
+  Your own commits are still pushed. Merge by hand in the vault, and the next runs continue.
+- **Shared Claude memory folders.** Only for a device whose Claude memory folder started as a copy
+  from another device. The value goes to the importer as `OM_CLAUDE_SHARED_DIRS`.
+
 ## Compatibility
 
 | | Status |
@@ -233,7 +262,7 @@ device, after the QMD cache (`~/.cache/qmd`) is deleted, or after the embedding 
 | **Paseo** | 0.18.2 or newer, desktop, web, iOS, and Android |
 | **Vault** | obsidian-mind with the `om` MCP server. Folder names are read from `vault-manifest.json` (`memory_root`, `mcp_inbox`). |
 | **Projects** | Stock `om` names projects after the repo folder. If your `om` reads an `om-projects.json` registry (git remote → project id), the plugin finds it and adds the "Unmatched repos" check and a registry editor. |
-| **Sync and schedule** | macOS only (launchd). Push needs the GitHub CLI (`gh`) with a logged-in account. Reading the vault works on any OS. |
+| **Sync and schedule** | macOS (launchd) and Linux (cron). Push needs the GitHub CLI (`gh`) with a logged-in account. Reading the vault works on any OS. |
 | **Optional** | A `.scripts/migrate-legacy-memory.ts` importer in the vault (copies Claude Code native memories) and a QMD install for search refresh. Sync skips these steps when they are missing. On a device without a GPU, read [Search on a new device](#search-on-a-new-device-read-this-before-you-install) first. |
 
 This is a **beta**. It is used every day on one real vault, and the core paths are covered by tests,
@@ -246,7 +275,8 @@ but expect rough edges. Please open an issue with what you saw.
 | Sync mode | Your own script, until you turn on plugin sync | Who runs the sync |
 | GitHub account, repository, branch | The active `gh` account, the repo the vault already pushes to, the current branch | Plugin sync push target |
 | Sync steps | Import, refresh index, commit, push | What each plugin sync run does |
-| launchd label | A job that already runs a script in the vault | Your own script mode |
+| Other devices | Only this device | Which branches a sync pushes and merges |
+| Job label | A job that already runs a script in the vault | Your own script mode |
 | Provider and model | Your last choice | Maintenance agents |
 
 ## What it reads and writes
@@ -254,7 +284,7 @@ but expect rough edges. Please open an issue with what you saw.
 | | Paths |
 | --- | --- |
 | **Reads** | `memories/`, `inbox/`, `projects/`, `work/`, `brain/`, `reference/`, `om-projects.json`, `.claude/om-mcp-audit.jsonl`, the sync log, `git status` |
-| **Writes, only after you press a button** | `om-projects.json`, empty `projects/<id>/notes/` folders, the launchd plist, the plugin sync script and its settings file in the Paseo plugin data folder |
+| **Writes, only after you press a button** | `om-projects.json`, empty `projects/<id>/notes/` folders, the launchd plist or a marked block in your crontab, the plugin sync script and its settings file in the Paseo plugin data folder. With more than one device: `core.hooksPath` and `merge.om-memory.*` in the vault's own git config |
 | **Never** | Files under `memories/`. Memory changes go through `om`. |
 
 Nothing is sent to any service except the git push you set up. Before every commit, the sync script
@@ -280,7 +310,7 @@ paseo plugin install "$PWD" --id agent-memory-demo
 
 | Path | What it holds |
 | --- | --- |
-| `server/` | Vault reader, graph layout, audit log, launchd and git, `om` MCP client, agent prompts |
+| `server/` | Vault reader, graph layout, audit log, launchd, cron, and git, `om` MCP client, agent prompts |
 | `client/` | Report card, canvas graph (`web.ts`), native fallback, sheets, settings |
 | `shared/` | Zod RPC contracts and settings |
 
